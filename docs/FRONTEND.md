@@ -23,7 +23,7 @@ archived bars, `src/lib/indicators.ts`), which no decision uses.
 
 | | |
 |---|---|
-| Framework | React 18, TypeScript 5, Vite 5 |
+| Framework | React 18, TypeScript 5, Vite 6 |
 | Libraries | Tailwind CSS 3 (shadcn-style Radix UI components), React Router 6, TanStack Query 5, Zustand 5, react-hook-form + zod, Recharts 2, lightweight-charts 4 |
 | Package manager | npm (`package-lock.json` is authoritative; use `npm ci`) |
 | Node | Verified with Node 20.18 / npm 10.8 |

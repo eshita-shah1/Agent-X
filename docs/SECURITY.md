@@ -67,19 +67,18 @@ This document records the Phase 8 security review (2026-11-12), the controls in 
     `.env.staging`, and a deliberate test value in `tests/unit/test_config.py` (URL-escaping test).
   - No `.env`, key, dump or credential file was ever committed.
 
-## 5. Dependencies (reviewed 2026-11-12)
+## 5. Dependencies (reviewed 2026-11-12; npm reviewed again 2026-12-20)
 
 Python: every package is pinned exactly (`requirements.txt`, `requirements-dev.txt`). **`pip-audit`: no known
 vulnerabilities.** Dev-only tools: pytest, httpx (TestClient), ruff.
 
-npm (`npm audit`, lockfile-pinned): 5 findings, all fixed only by a **major** upgrade. Each is already on the newest
-release of its current major version. No blind upgrade was made. Assessment:
+npm (`npm audit`, lockfile-pinned): Vite was upgraded from 5.4.21 to 6.4.6 on 2026-12-20, which fixes a critical remote code
+execution flaw in network-exposed dev servers and the earlier vite and esbuild findings. Still never expose `npm run dev`.
+Three findings remain (react-router, react-router-dom, zod), fixed only by a **major** upgrade. Assessment:
 
 | Package | Severity | Where it runs | Exposure in Agent-X | Decision |
 |---|---|---|---|---|
-| vite 5.4.21 (path traversal in optimized deps; launch-editor UNC hash leak) | high | dev server only | not in the production bundle; the dev server binds to localhost | keep; never expose `npm run dev`; plan Vite 6+ upgrade with a regression pass |
-| esbuild 0.21.5 (dev server cross-origin reads) | moderate | dev server only (via vite) | as above | as above |
-| react-router(-dom) 6.30.6 (open redirect via backslash in `<Link>`/`useNavigate`; SSR deserialisation) | moderate | browser | navigation targets are static or backend dates; no SSR | keep; plan v7 migration |
+| react-router(-dom) 6.30.6 (open redirect via backslash in `<Link>`/`useNavigate`; SSR deserialisation; ReDoS in route matching) | high | browser | navigation targets are static or backend dates; no SSR | keep; plan v7 migration |
 | zod 3.25.76 (memory exhaustion on oversized constrained collections) | high | browser (form validation) | validates the user's own form input in their own browser | keep; plan zod 4 with `@hookform/resolvers` |
 
 CI fails on any Python vulnerability and on any critical npm vulnerability, and re-runs these audits on every change.
@@ -99,5 +98,5 @@ Phase 8 adds no trading authority:
 2. PostgreSQL RLS with separate migration and runtime roles.
 3. Refresh tokens or shorter sessions with re-authentication, and email verification.
 4. A secrets manager instead of an env file, with JWT key rotation (key ids).
-5. Major upgrades of vite, react-router and zod (§5).
+5. Major upgrades of react-router and zod (§5).
 6. An audit-log retention policy, and a PII review of `auth.login_failed` emails.

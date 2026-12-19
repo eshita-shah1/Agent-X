@@ -82,7 +82,7 @@ For each trading session, the agent:
 |---|---|
 | Backend | Python 3.14, FastAPI, SQLAlchemy 2, Alembic, psycopg 3, pandas, NumPy, yfinance |
 | Database | PostgreSQL 18 |
-| Frontend | React 18, TypeScript 5, Vite 5, Tailwind CSS, TanStack Query, Zustand, Recharts, Lightweight Charts |
+| Frontend | React 18, TypeScript 5, Vite 6, Tailwind CSS, TanStack Query, Zustand, Recharts, Lightweight Charts |
 | Authentication | JWT, argon2id |
 | Testing and tooling | pytest, Ruff, Docker, GitHub Actions |
 
