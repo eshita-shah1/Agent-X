@@ -137,8 +137,8 @@ jobs:
           npm audit --audit-level=critical
       - name: No env files or private keys are tracked
         run: |
-          ! git ls-files | grep -E '(^|/)\.env($|\.)' | grep -v '\.env\.example$'
-          ! git grep -I -E "BEGIN [A-Z ]*PRIVATE KEY"
+          if git ls-files | grep -E '(^|/)\.env($|\.)' | grep -v '\.env\.example$'; then exit 1; fi
+          if git grep -I -E "BEGIN [A-Z ]*PRIVATE KEY" -- ':!.github/workflows/ci.yml'; then exit 1; fi
 
   docker:
     name: Docker images build

@@ -5,7 +5,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
 import { ConfirmDialog } from '@/components/shared/ConfirmDialog';
-import { errorText } from '@/components/auth/SignInForm';
+import { errorText } from '@/lib/api';
 import { ExplanationPanel, NarrativeBlock } from '@/components/explanations/ExplanationPanel';
 import { EntryForm, NOTE_FIELDS, selectClass, textareaClass } from '@/components/journal/EntryForm';
 import {
@@ -293,7 +293,7 @@ export function EntryDetail({
 
       <LinkedTrade entry={entry} />
 
-      {NOTE_FIELDS.some((f) => entry[f.key]) && (
+      {(NOTE_FIELDS.some((f) => entry[f.key]) || entry.rating || entry.confidence) && (
         <section className="space-y-1.5">
           <h3 className="text-[13px] font-semibold text-[#18181B]">Your notes</h3>
           {NOTE_FIELDS.filter((f) => entry[f.key]).map((f) => (

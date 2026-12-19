@@ -1,118 +1,65 @@
-import { useMemo, useState } from 'react';
-import { ArrowRight, Check, SlidersHorizontal, X } from 'lucide-react';
+import { useState } from 'react';
+import { ArrowRight } from 'lucide-react';
 import { PageHeader } from '@/components/layout/PageHeader';
 import { PageFooter } from '@/components/layout/PageFooter';
 import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
-import { Slider } from '@/components/ui/slider';
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { KpiCard } from '@/components/shared/KpiCard';
-import { RiskStatusBadge } from '@/components/shared/StatusBadge';
+import { QueryStateWrapper } from '@/components/shared/QueryStateWrapper';
+import { LimitStatusBadge } from '@/components/shared/StatusBadge';
+import { KillSwitchControl } from '@/components/risk/KillSwitchControl';
+import { RiskLimitsCard } from '@/components/risk/RiskLimitsCard';
 import { RiskScatterChart } from '@/components/charts/RiskScatterChart';
 import { ExposureCapitalChart } from '@/components/charts/ExposureCapitalChart';
 import { DrawdownGauge } from '@/components/charts/DrawdownGauge';
 import { PnlBarChart } from '@/components/charts/PnlBarChart';
-import {
-  BASE_RISK_ALERTS,
-  BASE_STRATEGY_RISK_ROWS,
-  MOCK_EXPOSURE_SERIES,
-  MOCK_SCATTER_TRADES,
-  MOCK_STREAK_SERIES,
-  RISK_METRICS_BASELINE,
-} from '@/data/mockRisk';
-import { cn, formatINR } from '@/lib/utils';
-import { useAppStore } from '@/store/useAppStore';
-import type { RiskAlert, RiskLimits } from '@/types/trading';
+import { errorText } from '@/lib/api';
+import { cn } from '@/lib/utils';
+import { TONE_CLASS, dateTime, label, num, tone, useFormat } from '@/hooks/useFormat';
+import { useAgentStatusQuery } from '@/hooks/useAgentQueries';
+import { useSession } from '@/hooks/useSession';
+import { useEquityCurve, usePerformance, useRisk, useTrades } from '@/hooks/useTrading';
+import type { RiskAlert } from '@/types/api';
+
+const SEVERITY_DOT = { CRITICAL: 'bg-[#DC2626]', WARNING: 'bg-[#D97706]', INFO: 'bg-[#52647A]' };
+
+function AlertRow({ alert }: { alert: RiskAlert }) {
+  return (
+    <div className="flex items-start gap-2.5">
+      <span className={cn('mt-1.5 h-2 w-2 shrink-0 rounded-full', SEVERITY_DOT[alert.severity])} />
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center justify-between gap-2">
+          <p className="truncate text-[12.5px] font-semibold text-[#18181B]">
+            {label(alert.kind)}
+            {alert.symbol && ` · ${alert.symbol}`}
+          </p>
+          {alert.at && <span className="shrink-0 text-[10.5px] text-[#71717A]">{dateTime(alert.at)}</span>}
+        </div>
+        <p className="mt-0.5 text-[11.5px] leading-snug text-[#71717A]">{alert.message}</p>
+      </div>
+    </div>
+  );
+}
 
 export function RiskManagementPage() {
-  const riskLimits = useAppStore((s) => s.riskLimits);
-  const updateRiskLimits = useAppStore((s) => s.updateRiskLimits);
-  const numberFormat = useAppStore((s) => s.settings.regional.numberFormat);
+  const format = useFormat();
+  const { token } = useSession();
+  const agent = useAgentStatusQuery(token);
+  const risk = useRisk();
+  const curve = useEquityCurve();
+  const performance = usePerformance();
+  const closed = useTrades({ status: 'CLOSED', limit: 100, offset: 0 });
+  const [alertsOpen, setAlertsOpen] = useState(false);
 
-  const [editingLimits, setEditingLimits] = useState(false);
-  const [draftLimits, setDraftLimits] = useState<RiskLimits>(riskLimits);
-  const [alertsModalOpen, setAlertsModalOpen] = useState(false);
-
-  const activeLimits = editingLimits ? draftLimits : riskLimits;
-
-  // Dynamically evaluate limit status against live limits
-  const evaluation = useMemo(() => {
-    const exposureRatio =
-      RISK_METRICS_BASELINE.currentExposurePct / activeLimits.maxCapitalAllocationPct;
-    const ddRatio =
-      Math.abs(RISK_METRICS_BASELINE.maxDrawdownPct) /
-      Math.max(0.5, Math.abs(activeLimits.maxDrawdownLimitPct));
-    const dailyRatio =
-      Math.abs(RISK_METRICS_BASELINE.dailyLossPct) /
-      Math.max(0.25, Math.abs(activeLimits.dailyLossLimitPct));
-
-    const maxRatio = Math.max(exposureRatio, ddRatio, dailyRatio);
-
-    let overallStatus: 'Within Limits' | 'Approaching Limit' | 'Limit Breached' =
-      'Within Limits';
-    if (maxRatio >= 1.0) overallStatus = 'Limit Breached';
-    else if (maxRatio >= 0.85) overallStatus = 'Approaching Limit';
-
-    const dynamicAlerts: RiskAlert[] = [];
-
-    if (overallStatus === 'Limit Breached') {
-      dynamicAlerts.push({
-        id: 'dyn-breach',
-        title: 'Risk Limit Breached',
-        description: `Configured thresholds exceeded (${RISK_METRICS_BASELINE.currentExposurePct.toFixed(1)}% exposure vs ${activeLimits.maxCapitalAllocationPct.toFixed(1)}% limit, or drawdown ${RISK_METRICS_BASELINE.maxDrawdownPct.toFixed(2)}% vs ${activeLimits.maxDrawdownLimitPct.toFixed(2)}%).`,
-        timeAgo: 'Just now',
-        severity: 'breach',
-      });
-    } else if (overallStatus === 'Approaching Limit') {
-      dynamicAlerts.push({
-        id: 'dyn-warn',
-        title: 'Approaching Risk Threshold',
-        description: `Current exposure (${RISK_METRICS_BASELINE.currentExposurePct.toFixed(1)}%) is above 85% of your ${activeLimits.maxCapitalAllocationPct.toFixed(1)}% cap.`,
-        timeAgo: 'Just now',
-        severity: 'warning',
-      });
-    }
-
-    dynamicAlerts.push(...BASE_RISK_ALERTS);
-
-    const strategyRows = BASE_STRATEGY_RISK_ROWS.map((row) => {
-      const breached =
-        Math.abs(row.drawdownPct) > Math.abs(activeLimits.maxDrawdownLimitPct) ||
-        row.riskPerTradePct > activeLimits.riskPerTradePct;
-      const approaching =
-        Math.abs(row.drawdownPct) >= Math.abs(activeLimits.maxDrawdownLimitPct) * 0.8;
-      return {
-        ...row,
-        status: breached
-          ? ('Limit Breached' as const)
-          : approaching
-            ? ('Approaching Limit' as const)
-            : ('Within Limits' as const),
-      };
-    });
-
-    return { overallStatus, dynamicAlerts, strategyRows };
-  }, [activeLimits]);
-
-  const handleSaveLimits = () => {
-    updateRiskLimits(draftLimits);
-    setEditingLimits(false);
-  };
+  const r = risk.data;
+  const alerts = r?.alerts ?? [];
+  const results = [...(closed.data?.items ?? [])]
+    .reverse()
+    .map((t) => ({ trade: `#${t.id}`, pnl: num(t.net_pnl) }))
+    .filter((t) => t.pnl !== null);
+  const streak = performance.data?.current_streak;
 
   return (
     <div className="space-y-4">
@@ -120,388 +67,209 @@ export function RiskManagementPage() {
         title="Risk Management"
         subtitle="Monitor exposure, control risk and protect your paper capital."
         actions={
-          <Badge variant="slate" className="h-8 px-3.5 text-[11px] font-semibold tracking-wider">
-            LAST 3 MONTHS
-          </Badge>
+          r && (
+            <>
+              <Badge variant={r.kill_switch_engaged ? 'negative' : r.entries_blocked_by.length ? 'warning' : 'positive'}
+                     className="h-8 px-3">
+                {r.kill_switch_engaged
+                  ? 'Kill switch engaged'
+                  : r.entries_blocked_by.length
+                    ? 'New entries blocked'
+                    : 'New entries allowed'}
+              </Badge>
+              {agent.data && (
+                <KillSwitchControl engaged={r.kill_switch_engaged} agentConfigured={agent.data.configured} />
+              )}
+            </>
+          )
         }
       />
 
-      {/* Seven Top KPI Cards */}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 xl:grid-cols-7">
-        <KpiCard
-          compact
-          label="Portfolio Value"
-          value={formatINR(RISK_METRICS_BASELINE.portfolioValue, { numberFormat })}
-          subtext={`+${RISK_METRICS_BASELINE.portfolioChangePct.toFixed(2)}%`}
-          tone="positive"
-        />
-        <KpiCard
-          compact
-          label="Total P&L"
-          value={formatINR(RISK_METRICS_BASELINE.totalPnl, { showSign: true, numberFormat })}
-          subtext={`+${RISK_METRICS_BASELINE.portfolioChangePct.toFixed(2)}%`}
-          tone="positive"
-        />
-        <KpiCard
-          compact
-          label="Current Exposure"
-          value={`${RISK_METRICS_BASELINE.currentExposurePct.toFixed(1)}%`}
-          subtext={`${formatINR(RISK_METRICS_BASELINE.investedCapital, { numberFormat })} / ${formatINR(RISK_METRICS_BASELINE.baseCapital, { numberFormat })}`}
-        />
-        <KpiCard
-          compact
-          label="Daily Loss"
-          value={formatINR(RISK_METRICS_BASELINE.dailyLoss, { numberFormat })}
-          subtext={`${RISK_METRICS_BASELINE.dailyLossPct.toFixed(2)}% · Limit: ${activeLimits.dailyLossLimitPct.toFixed(2)}%`}
-          tone="negative"
-        />
-        <KpiCard
-          compact
-          label="Max Drawdown"
-          value={`${RISK_METRICS_BASELINE.maxDrawdownPct.toFixed(2)}%`}
-          subtext={`Limit: ${activeLimits.maxDrawdownLimitPct.toFixed(2)}%`}
-          tone="negative"
-        />
-        <KpiCard
-          compact
-          label="Risk per Trade"
-          value={`${activeLimits.riskPerTradePct.toFixed(2)}%`}
-          subtext="of capital"
-        />
-        <KpiCard
-          compact
-          label="Risk Limit Status"
-          value={evaluation.overallStatus}
-          subtext={
-            evaluation.overallStatus === 'Within Limits'
-              ? 'All checks passed'
-              : evaluation.overallStatus === 'Approaching Limit'
-                ? 'Review exposure cap'
-                : 'Action required'
-          }
-          tone={
-            evaluation.overallStatus === 'Within Limits'
-              ? 'positive'
-              : evaluation.overallStatus === 'Approaching Limit'
-                ? 'warning'
-                : 'negative'
-          }
-        />
-      </div>
-
-      {/* Middle Row 1: Risk vs Reward Scatter + Exposure vs Capital */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <RiskScatterChart trades={MOCK_SCATTER_TRADES} />
-        <ExposureCapitalChart data={MOCK_EXPOSURE_SERIES} />
-      </div>
-
-      {/* Middle Row 2: Maximum Drawdown Gauge + Consecutive Wins/Losses */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <DrawdownGauge
-          currentDrawdownPct={RISK_METRICS_BASELINE.maxDrawdownPct}
-          drawdownLimitPct={activeLimits.maxDrawdownLimitPct}
-          peakValue={RISK_METRICS_BASELINE.peakValue}
-          troughValue={RISK_METRICS_BASELINE.troughValue}
-          recoveryProgressPct={RISK_METRICS_BASELINE.recoveryProgressPct}
-          numberFormat={numberFormat}
-        />
-
-        <PnlBarChart
-          title="Consecutive Wins / Losses"
-          subtitle="Consecutive trades"
-          headerRight={
-            <div className="flex items-center gap-4 text-[11.5px] text-[#52525B]">
-              <span className="inline-flex items-center gap-1.5">
-                <span className="h-2.5 w-2.5 rounded-[2px] bg-[#16A34A]" />
-                Win Streak
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <span className="h-2.5 w-2.5 rounded-[2px] bg-[#DC2626]" />
-                Loss Streak
-              </span>
-            </div>
-          }
-          data={MOCK_STREAK_SERIES}
-          xKey="date"
-          valueKey="streak"
-          yFormatter={(v) => String(v)}
-          tooltipFormatter={(v) =>
-            v >= 0 ? `${v} consecutive wins` : `${Math.abs(v)} consecutive losses`
-          }
-          barSize={8}
-          height={210}
-        />
-      </div>
-
-      {/* Bottom Section: Risk Limits & Controls | Risk Alerts | Strategy Risk Overview */}
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
-        {/* Risk Limits & Controls */}
-        <Card className="p-5 xl:col-span-4">
-          <div className="mb-4 flex items-center justify-between gap-2">
-            <h3 className="text-[15px] font-semibold text-[#18181B]">
-              Risk Limits &amp; Controls
-            </h3>
-            {editingLimits ? (
-              <div className="flex items-center gap-1.5">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => {
-                    setDraftLimits(riskLimits);
-                    setEditingLimits(false);
-                  }}
-                  className="h-7 px-2 text-xs"
-                >
-                  <X className="h-3 w-3" />
-                  Cancel
-                </Button>
-                <Button size="sm" onClick={handleSaveLimits} className="h-7 px-2.5 text-xs">
-                  <Check className="h-3 w-3" />
-                  Save
-                </Button>
-              </div>
-            ) : (
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => {
-                  setDraftLimits(riskLimits);
-                  setEditingLimits(true);
-                }}
-                className="h-7 gap-1.5 px-2.5 text-xs"
-              >
-                <SlidersHorizontal className="h-3 w-3 text-[#71717A]" />
-                Edit Limits
-              </Button>
+      <QueryStateWrapper
+        isLoading={risk.isLoading}
+        isError={risk.isError && !r}
+        errorMessage={errorText(risk.error)}
+        onRetry={() => risk.refetch()}
+      >
+        {r && (
+          <>
+            {r.entries_blocked_by.length > 0 && (
+              <p className="text-[12.5px] text-[#B45309]">
+                New entries are blocked by: {r.entries_blocked_by.map(label).join(', ')}.
+                {r.kill_switch_reason && ` Reason given: ${r.kill_switch_reason}.`}
+              </p>
             )}
-          </div>
-
-          <div className="space-y-4">
-            {/* Risk per Trade */}
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between text-[12.5px]">
-                <span className="text-[#52525B]">Risk per Trade</span>
-                <span className="font-semibold text-[#18181B] tabular-nums">
-                  {activeLimits.riskPerTradePct.toFixed(2)}%
-                </span>
-              </div>
-              <Slider
-                value={[activeLimits.riskPerTradePct]}
-                min={0.25}
-                max={3.0}
-                step={0.05}
-                disabled={!editingLimits}
-                onValueChange={([v]) =>
-                  setDraftLimits((prev) => ({ ...prev, riskPerTradePct: v }))
-                }
-              />
-              <p className="text-[11px] text-[#71717A]">Max: 3.00%</p>
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6">
+              <KpiCard compact label="Equity" value={format.money(r.equity)}
+                       subtext={r.valued_as_of ? `Valued at ${dateTime(r.valued_as_of)}` : undefined} />
+              <KpiCard compact label="Current exposure" value={format.percent(r.exposure_pct)}
+                       subtext={format.money(r.gross_exposure)} />
+              <KpiCard compact label="Change today" value={format.signedMoney(r.day_change)} tone={tone(r.day_change)}
+                       subtext={r.day_session_date ? `Session ${r.day_session_date}` : 'No session yet'} />
+              <KpiCard compact label="Realised today" value={format.signedMoney(r.session_realized_pnl)}
+                       tone={tone(r.session_realized_pnl)} subtext="Net of charges" />
+              <KpiCard compact label="Drawdown" value={format.percent(r.drawdown_pct)}
+                       subtext={`Limit ${format.percent(r.limits?.max_drawdown_pct)}`} />
+              <KpiCard compact label="Available cash" value={format.money(r.available_cash)} />
             </div>
+          </>
+        )}
+      </QueryStateWrapper>
 
-            {/* Max Capital Allocation */}
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between text-[12.5px]">
-                <span className="text-[#52525B]">Max Capital Allocation</span>
-                <span className="font-semibold text-[#18181B] tabular-nums">
-                  {activeLimits.maxCapitalAllocationPct.toFixed(2)}%
-                </span>
-              </div>
-              <Slider
-                value={[activeLimits.maxCapitalAllocationPct]}
-                min={20}
-                max={100}
-                step={1}
-                disabled={!editingLimits}
-                onValueChange={([v]) =>
-                  setDraftLimits((prev) => ({ ...prev, maxCapitalAllocationPct: v }))
-                }
-              />
-              <p className="text-[11px] text-[#71717A]">Max: 100%</p>
-            </div>
+      {r && (
+        <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
+          <RiskLimitsCard limits={r.limits} />
 
-            {/* Daily Loss Limit */}
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between text-[12.5px]">
-                <span className="text-[#52525B]">Daily Loss Limit</span>
-                <span className="font-semibold text-[#18181B] tabular-nums">
-                  {activeLimits.dailyLossLimitPct.toFixed(2)}%
-                </span>
-              </div>
-              <Slider
-                value={[Math.abs(activeLimits.dailyLossLimitPct)]}
-                min={0.5}
-                max={5.0}
-                step={0.25}
-                disabled={!editingLimits}
-                onValueChange={([v]) =>
-                  setDraftLimits((prev) => ({ ...prev, dailyLossLimitPct: -v }))
-                }
-              />
-              <p className="text-[11px] text-[#71717A]">Range: −0.50% to −5.00%</p>
-            </div>
-
-            {/* Max Drawdown Limit */}
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between text-[12.5px]">
-                <span className="text-[#52525B]">Max Drawdown Limit</span>
-                <span className="font-semibold text-[#18181B] tabular-nums">
-                  {activeLimits.maxDrawdownLimitPct.toFixed(2)}%
-                </span>
-              </div>
-              <Slider
-                value={[Math.abs(activeLimits.maxDrawdownLimitPct)]}
-                min={3}
-                max={25}
-                step={0.5}
-                disabled={!editingLimits}
-                onValueChange={([v]) =>
-                  setDraftLimits((prev) => ({ ...prev, maxDrawdownLimitPct: -v }))
-                }
-              />
-              <p className="text-[11px] text-[#71717A]">Max tolerable: −25.00%</p>
-            </div>
-          </div>
-        </Card>
-
-        {/* Risk Alerts */}
-        <Card className="p-5 xl:col-span-3">
-          <div className="mb-4 flex items-center justify-between">
-            <h3 className="text-[15px] font-semibold text-[#18181B]">Risk Alerts</h3>
-            <button
-              type="button"
-              onClick={() => setAlertsModalOpen(true)}
-              className="inline-flex items-center gap-1 text-[12px] font-medium text-[#52647A] hover:text-[#18181B]"
-            >
-              View All
-              <ArrowRight className="h-3 w-3" />
-            </button>
-          </div>
-
-          <div className="space-y-4">
-            {evaluation.dynamicAlerts.slice(0, 3).map((alert) => (
-              <div key={alert.id} className="flex items-start gap-2.5">
-                <span
-                  className={cn(
-                    'mt-1.5 h-2 w-2 shrink-0 rounded-full',
-                    alert.severity === 'breach'
-                      ? 'bg-[#DC2626]'
-                      : alert.severity === 'warning'
-                        ? 'bg-[#D97706]'
-                        : 'bg-[#16A34A]'
-                  )}
-                />
-                <div className="min-w-0 flex-1">
+          <Card className="p-5">
+            <h3 className="text-[15px] font-semibold text-[#18181B]">Limit usage</h3>
+            <p className="mt-0.5 mb-3 text-[11.5px] text-[#71717A]">
+              Warned from {format.percent(r.approaching_at_pct)} of a limit
+            </p>
+            {r.utilisation.length === 0 && (
+              <p className="text-[12px] text-[#71717A]">Set your limits to see how much of each is used.</p>
+            )}
+            <div className="space-y-3">
+              {r.utilisation.map((u) => (
+                <div key={u.limit} className="text-[12.5px]">
                   <div className="flex items-center justify-between gap-2">
-                    <p className="truncate text-[12.5px] font-semibold text-[#18181B]">
-                      {alert.title}
-                    </p>
-                    <span className="shrink-0 text-[10.5px] text-[#71717A]">
-                      {alert.timeAgo}
-                    </span>
+                    <span className="text-[#52525B]">{label(u.limit.replace(/_pct$/, ''))}</span>
+                    <LimitStatusBadge status={u.status} />
                   </div>
-                  <p className="mt-0.5 text-[11.5px] leading-snug text-[#71717A]">
-                    {alert.description}
+                  <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-[#E4E4E7]">
+                    <div
+                      className={cn(
+                        'h-full rounded-full',
+                        u.status === 'BREACHED' ? 'bg-[#DC2626]' : u.status === 'APPROACHING' ? 'bg-[#D97706]' : 'bg-[#16A34A]'
+                      )}
+                      style={{ width: `${Math.min(100, num(u.utilisation_pct) ?? 0)}%` }}
+                    />
+                  </div>
+                  <p className="mt-1 text-[11px] text-[#71717A] tabular-nums">
+                    {format.percent(u.used_pct)} of {format.percent(u.limit_pct)}
                   </p>
                 </div>
-              </div>
-            ))}
-          </div>
-        </Card>
+              ))}
+            </div>
+          </Card>
 
-        {/* Strategy Risk Overview */}
-        <Card className="p-5 xl:col-span-5">
-          <div className="mb-3 flex items-center justify-between">
-            <h3 className="text-[15px] font-semibold text-[#18181B]">
-              Strategy Risk Overview
-            </h3>
-            <span className="text-[11px] text-[#71717A]">
-              Active strategies breakdown
-            </span>
-          </div>
+          <Card className="p-5">
+            <div className="mb-4 flex items-center justify-between">
+              <h3 className="text-[15px] font-semibold text-[#18181B]">Risk Alerts</h3>
+              {alerts.length > 4 && (
+                <button
+                  type="button"
+                  onClick={() => setAlertsOpen(true)}
+                  className="inline-flex items-center gap-1 text-[12px] font-medium text-[#52647A] hover:text-[#18181B]"
+                >
+                  View All
+                  <ArrowRight className="h-3 w-3" />
+                </button>
+              )}
+            </div>
+            {alerts.length === 0 && <p className="text-[12px] text-[#71717A]">No active alerts.</p>}
+            <div className="space-y-4">
+              {alerts.slice(0, 4).map((a) => (
+                <AlertRow key={a.id} alert={a} />
+              ))}
+            </div>
+          </Card>
+        </div>
+      )}
 
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        {r && (
+          <DrawdownGauge drawdownPct={r.drawdown_pct} limitPct={r.limits?.max_drawdown_pct ?? null}
+                         peakEquity={r.peak_equity} equity={r.equity} />
+        )}
+        <QueryStateWrapper
+          isLoading={curve.isLoading}
+          isError={curve.isError && !curve.data}
+          errorMessage={errorText(curve.error)}
+          onRetry={() => curve.refetch()}
+          isEmpty={curve.data?.points.length === 0}
+          emptyTitle="No exposure history yet"
+          emptyDescription="It starts with the first completed trading session of your account."
+        >
+          <ExposureCapitalChart points={curve.data?.points ?? []} />
+        </QueryStateWrapper>
+      </div>
+
+      <QueryStateWrapper
+        isLoading={closed.isLoading}
+        isError={closed.isError && !closed.data}
+        errorMessage={errorText(closed.error)}
+        onRetry={() => closed.refetch()}
+        isEmpty={closed.data?.items.length === 0}
+        emptyTitle="No closed trades yet"
+        emptyDescription="Risk and result per trade appear once a position has been closed."
+      >
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+          <RiskScatterChart trades={closed.data?.items ?? []} />
+          <PnlBarChart
+            title="Results in sequence"
+            subtitle="Net P&L of the latest 100 closed trades"
+            headerRight={
+              streak && (
+                <span className="text-[11.5px] text-[#52525B]">
+                  Current streak: {streak.length ? `${streak.length} × ${label(streak.outcome)}` : 'none'} · longest{' '}
+                  {performance.data?.longest_winning_streak} wins / {performance.data?.longest_losing_streak} losses
+                </span>
+              )
+            }
+            data={results}
+            xKey="trade"
+            valueKey="pnl"
+            barSize={8}
+            height={225}
+          />
+        </div>
+      </QueryStateWrapper>
+
+      {performance.data && performance.data.by_strategy.length > 0 && (
+        <Card className="p-5">
+          <h3 className="mb-3 text-[15px] font-semibold text-[#18181B]">Closed trades by strategy</h3>
           <div className="overflow-hidden rounded-lg border border-[#E4E4E7]">
             <Table>
               <TableHeader>
                 <TableRow>
                   <TableHead>Strategy</TableHead>
-                  <TableHead className="text-right">Exposure</TableHead>
-                  <TableHead className="text-right">Risk/Trade</TableHead>
-                  <TableHead className="text-right">P&amp;L</TableHead>
-                  <TableHead className="text-right">Drawdown</TableHead>
-                  <TableHead>Status</TableHead>
+                  <TableHead className="text-right">Trades</TableHead>
+                  <TableHead className="text-right">Win rate</TableHead>
+                  <TableHead className="text-right">Net P&amp;L</TableHead>
+                  <TableHead className="text-right">Profit factor</TableHead>
+                  <TableHead className="text-right">Average R</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {evaluation.strategyRows.map((row) => (
-                  <TableRow key={row.strategy}>
-                    <TableCell className="font-medium text-[#18181B]">
-                      {row.strategy}
+                {performance.data.by_strategy.map((s) => (
+                  <TableRow key={s.strategy_id ?? 'manual'}>
+                    <TableCell className="font-medium text-[#18181B]">{s.strategy_id ?? 'Manual orders'}</TableCell>
+                    <TableCell className="text-right tabular-nums">{s.closed_trades}</TableCell>
+                    <TableCell className="text-right tabular-nums">{format.percent(s.win_rate_pct)}</TableCell>
+                    <TableCell className={cn('text-right font-medium tabular-nums', TONE_CLASS[tone(s.net_pnl)])}>
+                      {format.signedMoney(s.net_pnl)}
                     </TableCell>
-                    <TableCell className="text-right tabular-nums">
-                      {row.exposurePct.toFixed(1)}%
-                    </TableCell>
-                    <TableCell className="text-right tabular-nums">
-                      {row.riskPerTradePct.toFixed(2)}%
-                    </TableCell>
-                    <TableCell
-                      className={cn(
-                        'text-right font-medium tabular-nums',
-                        row.pnl >= 0 ? 'text-[#16A34A]' : 'text-[#DC2626]'
-                      )}
-                    >
-                      {formatINR(row.pnl, { showSign: true, numberFormat })}
-                    </TableCell>
-                    <TableCell className="text-right text-[#DC2626] tabular-nums">
-                      {row.drawdownPct.toFixed(2)}%
-                    </TableCell>
-                    <TableCell>
-                      <RiskStatusBadge status={row.status} />
-                    </TableCell>
+                    <TableCell className="text-right tabular-nums">{format.ratio(s.profit_factor)}</TableCell>
+                    <TableCell className="text-right tabular-nums">{format.ratio(s.average_r_multiple)}</TableCell>
                   </TableRow>
                 ))}
               </TableBody>
             </Table>
           </div>
         </Card>
-      </div>
+      )}
 
-      <PageFooter leftText="Sample data · Virtual capital only · All values in INR" />
+      <PageFooter leftText="Virtual capital only · All values in INR" />
 
-      {/* Full Risk Alerts Modal */}
-      <Dialog open={alertsModalOpen} onOpenChange={setAlertsModalOpen}>
+      <Dialog open={alertsOpen} onOpenChange={setAlertsOpen}>
         <DialogContent className="max-w-lg">
           <DialogHeader>
             <DialogTitle>All Risk Alerts</DialogTitle>
-            <DialogDescription>
-              Real-time threshold evaluations for your paper trading workspace.
-            </DialogDescription>
+            <DialogDescription>Evaluated by the backend for your account.</DialogDescription>
           </DialogHeader>
-          <div className="max-h-80 space-y-3 overflow-y-auto pr-1">
-            {evaluation.dynamicAlerts.map((alert) => (
-              <div
-                key={alert.id}
-                className="flex items-start gap-3 rounded-lg border border-[#E4E4E7] p-3"
-              >
-                <span
-                  className={cn(
-                    'mt-1.5 h-2 w-2 shrink-0 rounded-full',
-                    alert.severity === 'breach'
-                      ? 'bg-[#DC2626]'
-                      : alert.severity === 'warning'
-                        ? 'bg-[#D97706]'
-                        : 'bg-[#16A34A]'
-                  )}
-                />
-                <div className="flex-1">
-                  <div className="flex items-center justify-between">
-                    <p className="text-[13px] font-semibold text-[#18181B]">
-                      {alert.title}
-                    </p>
-                    <span className="text-[11px] text-[#71717A]">{alert.timeAgo}</span>
-                  </div>
-                  <p className="mt-1 text-[12px] text-[#71717A]">{alert.description}</p>
-                </div>
-              </div>
+          <div className="max-h-80 space-y-4 overflow-y-auto pr-1">
+            {alerts.map((a) => (
+              <AlertRow key={a.id} alert={a} />
             ))}
           </div>
         </DialogContent>

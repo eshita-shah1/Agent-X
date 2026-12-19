@@ -35,7 +35,7 @@ External scheduler (Task Scheduler / cron)             operator-registered; Agen
 |---|---|---|
 | D2 | An agent position that outlives its session is `ORPHANED_OVERNIGHT`; no automatic carry-over square-off | The instrument is blocked for the agent; only Phase 4 stops and targets and the user manage the position. An owed exit expires at its session's end (`agent.owed_exit_expired_session_end`) |
 | D3 | Stop and target distances anchored to the signal bar's close | `pipeline.protective_prices`: an absolute strategy stop (ORB) is used as given; distances are taken from the archived close (6 dp, half-even) |
-| D4 | The agent proposes an upper-bound quantity; the risk engine resizes it | `max_position_quantity`, else whole shares that available cash covers at the reference price, in whole lots. EXECUTION mode requires `resize_allowed = true` |
+| D4 | The agent proposes an upper-bound quantity; the risk engine resizes it | `max_position_quantity`, else whole shares that available cash covers at the reference price, in whole lots. Amended 2026-12-19: with `resize_allowed = false` the agent asks the risk engine for the compliant size (`OrderService.compliant_quantity`) and proposes that, so running the agent no longer depends on the setting. Risk still evaluates the submitted order |
 | D5 | Late entry signals are never acted on | An entry is submitted only when its bar is the gate's latest eligible bar; otherwise `SUPPRESSED_LATE_SIGNAL` |
 | D6 | Owed exits persist until the position is flat | A strategy exit (or 15:15 square-off) sets an owed exit; a MARKET SELL is submitted on each new eligible bar until flat, including after a kill-switch cancellation. It persists within the session, also for an instrument dropped by a newer configuration version; D2 ends it at the session boundary (D2 takes precedence over D6 there) |
 | D7 | Manual intervention blocks further agent orders in that instrument | `MANUAL_INTERVENTION`: an open manual order, a manual fill this session, a position with a manual fill or no agent entry, or an applied corporate-action adjustment. It lasts for the rest of the session |
@@ -62,7 +62,7 @@ Transitions (the `agent_instances` trigger enforces the same table): `STOPPED→
 `RUNNING→PAUSED|STOPPED|ERROR`, `PAUSED→RUNNING|STOPPED|ERROR`, `ERROR→RUNNING|STOPPED`.
 
 - **Start** validates the effective configuration, the instruments (enabled equities only, so futures are refused), the
-  market-data provider's registration, execution readiness (deciding the mode), risk settings and `resize_allowed` in EXECUTION mode, and that the kill switch
+  market-data provider's registration, execution readiness (deciding the mode), risk settings in EXECUTION mode, and that the kill switch
   is released. It then reconciles and moves to RUNNING. The agent acts only on bars that finalize after it starts.
 - **Resume** (from PAUSED or ERROR) repeats the validation in the **same mode** as at start (an EXECUTION agent cannot
   resume while execution is unavailable; stop and start it to run SIGNALS_ONLY), then reconciles. Signals from the
@@ -182,4 +182,4 @@ See [OPERATIONS.md](OPERATIONS.md) §7. In short:
   account, as they do through `POST /exchange/protective-exits`. While execution is disabled they cannot submit
   anything either.
 - `WORKER_NOT_SEEN` is informational; the platform does not supervise the scheduler.
-- The frontend panel is the only real-data part of the dashboard; the chart and trade table remain labelled demo data.
+- The whole dashboard now uses backend data ([FRONTEND.md](FRONTEND.md)).

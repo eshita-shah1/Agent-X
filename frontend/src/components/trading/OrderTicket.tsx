@@ -1,406 +1,291 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { CheckCircle2, Info } from 'lucide-react';
+import { Info } from 'lucide-react';
 import { Card } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { ConfirmDialog } from '@/components/shared/ConfirmDialog';
-import { cn, formatINR, formatPrice } from '@/lib/utils';
-import { useAppStore } from '@/store/useAppStore';
-import type { Instrument, OrderSide, OrderType } from '@/types/trading';
+import { OrderDetails } from '@/components/trading/OrderDetails';
+import { errorText } from '@/lib/api';
+import { newClientOrderId } from '@/lib/orders';
+import { cn } from '@/lib/utils';
+import { label, useFormat } from '@/hooks/useFormat';
+import { usePlaceOrder } from '@/hooks/usePlaceOrder';
+import { usePreferences } from '@/hooks/useSession';
+import { useExchangeStatus, useOrderPreview } from '@/hooks/useTrading';
+import type { OrderRequest, Preferences, Quote } from '@/types/api';
 
-const orderFormSchema = z
+// The form checks only that the fields are well formed. Price rules, sizing, charges, cash and risk limits are the
+// backend's: the estimate below the form is the answer of POST /orders/preview, which runs the real order path.
+
+const price = z.string().trim().regex(/^\d+(\.\d+)?$/, 'Enter a price');
+const schema = z
   .object({
-    side: z.enum(['Buy', 'Sell']),
-    orderType: z.enum(['Market', 'Limit', 'Stop Loss', 'Stop Limit']),
-    quantity: z.coerce
-      .number({ invalid_type_error: 'Enter a valid quantity' })
-      .int('Quantity must be a whole number')
-      .min(1, 'Minimum quantity is 1')
-      .max(10000, 'Maximum single paper order is 10,000 units'),
-    limitPrice: z.coerce.number().optional(),
-    triggerPrice: z.coerce.number().optional(),
-    stopLoss: z.coerce.number().optional(),
-    target: z.coerce.number().optional(),
+    side: z.enum(['BUY', 'SELL']),
+    orderType: z.enum(['MARKET', 'LIMIT']),
+    quantity: z.string().trim().regex(/^[1-9]\d*$/, 'Enter a whole number of shares'),
+    limitPrice: price.or(z.literal('')),
+    stopLoss: price.or(z.literal('')),
+    target: price.or(z.literal('')),
   })
-  .superRefine((data, ctx) => {
-    if (
-      (data.orderType === 'Limit' || data.orderType === 'Stop Limit') &&
-      (!data.limitPrice || data.limitPrice <= 0)
-    ) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ['limitPrice'],
-        message: 'Limit price must be greater than 0',
-      });
+  .superRefine((v, ctx) => {
+    if (v.orderType === 'LIMIT' && !v.limitPrice) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['limitPrice'], message: 'A limit order needs a limit price' });
     }
-    if (
-      (data.orderType === 'Stop Loss' || data.orderType === 'Stop Limit') &&
-      (!data.triggerPrice || data.triggerPrice <= 0)
-    ) {
+    if (v.side === 'BUY' && !v.stopLoss) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        path: ['triggerPrice'],
-        message: 'Trigger price must be greater than 0',
+        path: ['stopLoss'],
+        message: 'A buy order needs a stop-loss: it decides how much is at risk',
       });
     }
   });
+type FormValues = z.infer<typeof schema>;
 
-type OrderFormValues = z.infer<typeof orderFormSchema>;
-
-interface OrderTicketProps {
-  instrument: Instrument;
+function toRequest(v: FormValues, instrumentId: number, clientOrderId: string): OrderRequest {
+  const buy = v.side === 'BUY';
+  return {
+    client_order_id: clientOrderId,
+    instrument_id: instrumentId,
+    side: v.side,
+    order_type: v.orderType,
+    quantity: Number(v.quantity),
+    limit_price: v.orderType === 'LIMIT' ? v.limitPrice : null,
+    stop_loss_price: buy && v.stopLoss ? v.stopLoss : null,
+    take_profit_price: buy && v.target ? v.target : null,
+  };
 }
 
-export function OrderTicket({ instrument }: OrderTicketProps) {
-  const settings = useAppStore((s) => s.settings);
-  const availableBalance = useAppStore((s) => s.availableBalance);
-  const placePaperOrder = useAppStore((s) => s.placePaperOrder);
-  const numberFormat = settings.regional.numberFormat;
+const FIELDS = ['limitPrice', 'stopLoss', 'target'] as const;
+const FIELD_LABEL = { limitPrice: 'Limit price (₹)', stopLoss: 'Stop loss (₹)', target: 'Target (₹, optional)' };
 
-  const [confirmOpen, setConfirmOpen] = useState(false);
-  const [pendingValues, setPendingValues] = useState<OrderFormValues | null>(null);
-  const [lastExecutedSummary, setLastExecutedSummary] = useState<string | null>(null);
+export function OrderTicket({ quote }: { quote: Quote }) {
+  const preferences = usePreferences();
+  if (preferences.isLoading) return <Card className="p-5 text-[12px] text-[#71717A]">Loading order ticket…</Card>;
+  // Remounted per instrument: prices typed for one share must never be sent for another.
+  return <Ticket key={quote.instrument_id} quote={quote} preferences={preferences.data} />;
+}
 
-  const form = useForm<OrderFormValues>({
-    resolver: zodResolver(orderFormSchema),
+function Ticket({ quote, preferences }: { quote: Quote; preferences: Preferences | undefined }) {
+  const format = useFormat();
+  const exchange = useExchangeStatus();
+  const order = usePlaceOrder();
+  const [pending, setPending] = useState<FormValues | null>(null);
+  const [lastOrderId, setLastOrderId] = useState<string | null>(null);
+
+  const form = useForm<FormValues>({
+    resolver: zodResolver(schema),
     defaultValues: {
-      side: 'Buy',
-      orderType: settings.execution.orderType,
-      quantity: settings.paperAccount.defaultQuantity || 30,
-      limitPrice: instrument.lastPrice,
-      triggerPrice: Number((instrument.lastPrice * 0.995).toFixed(2)),
-      stopLoss: Number((instrument.lastPrice * 0.992).toFixed(2)),
-      target: Number((instrument.lastPrice * 1.016).toFixed(2)),
+      side: 'BUY',
+      orderType: preferences?.default_order_type ?? 'MARKET',
+      quantity: preferences?.default_order_quantity?.toString() ?? '',
+      limitPrice: '',
+      stopLoss: '',
+      target: '',
     },
   });
+  const values = form.watch();
+  const { side, orderType } = values;
+  const errors = form.formState.errors;
 
-  // Refresh default limit/trigger prices when user switches instruments
+  // The backend estimates the order once the user stops typing.
+  const serialized = JSON.stringify(values);
+  const [settled, setSettled] = useState(serialized);
   useEffect(() => {
-    form.setValue('limitPrice', instrument.lastPrice);
-    form.setValue('triggerPrice', Number((instrument.lastPrice * 0.995).toFixed(2)));
-    form.setValue('stopLoss', Number((instrument.lastPrice * 0.992).toFixed(2)));
-    form.setValue('target', Number((instrument.lastPrice * 1.016).toFixed(2)));
-  }, [instrument.symbol, instrument.lastPrice, form]);
+    const timer = setTimeout(() => setSettled(serialized), 400);
+    return () => clearTimeout(timer);
+  }, [serialized]);
+  const parsed = schema.safeParse(JSON.parse(settled));
+  const preview = useOrderPreview(parsed.success ? toRequest(parsed.data, quote.instrument_id, 'preview') : null);
+  const estimate = preview.isError ? undefined : preview.data;
 
-  const side = form.watch('side') as OrderSide;
-  const orderType = form.watch('orderType') as OrderType;
-  const quantity = Number(form.watch('quantity')) || 0;
-  const limitPrice = Number(form.watch('limitPrice')) || instrument.lastPrice;
-
-  const refPrice =
-    orderType === 'Limit' || orderType === 'Stop Limit'
-      ? limitPrice
-      : instrument.lastPrice;
-
-  const notionalValue = quantity * refPrice;
-  const brokerageAndFees = Number(
-    ((notionalValue * settings.execution.transactionCostPct) / 100).toFixed(2)
-  );
-  const exchangeTaxes = Number((notionalValue * 0.00018).toFixed(2));
-  const slippageCost = Number(
-    ((notionalValue * settings.execution.slippagePct) / 100).toFixed(2)
-  );
-  const totalCharges = brokerageAndFees + exchangeTaxes + slippageCost;
-  const estimatedFillPrice =
-    orderType === 'Market'
-      ? Number(
-          (
-            refPrice *
-            (1 + ((side === 'Buy' ? 1 : -1) * settings.execution.slippagePct) / 100)
-          ).toFixed(2)
-        )
-      : refPrice;
-
-  const marginRate = instrument.category === 'INDEX' ? 0.1 : 0.2;
-  const estimatedMarginRequired = Math.round(notionalValue * marginRate + totalCharges);
-  const exceedsBalance = estimatedMarginRequired > availableBalance;
-
-  const executeOrder = (values: OrderFormValues) => {
-    placePaperOrder({
-      symbol: instrument.symbol,
-      instrumentName: instrument.name,
-      side: values.side,
-      orderType: values.orderType,
-      quantity: values.quantity,
-      limitPrice: values.limitPrice,
-      triggerPrice: values.triggerPrice,
-      stopLoss: values.stopLoss,
-      target: values.target,
-      fillPrice: estimatedFillPrice,
-      fees: brokerageAndFees + exchangeTaxes,
-      slippageCost,
-      totalValue: Math.round(notionalValue),
-      status: values.orderType === 'Market' ? 'Filled' : 'Pending',
-    });
-
-    setLastExecutedSummary(
-      `${values.side} ${values.quantity} ${instrument.symbol} (${values.orderType}) @ ₹${formatPrice(estimatedFillPrice, 2, numberFormat)}`
-    );
-  };
-
-  const onSubmit = (values: OrderFormValues) => {
-    if (settings.execution.confirmBeforeTrade) {
-      setPendingValues(values);
-      setConfirmOpen(true);
-    } else {
-      executeOrder(values);
+  // Re-sending an order whose answer was lost re-uses its key, so it cannot be booked twice.
+  const attempt = useRef({ order: '', id: '' });
+  const send = async (v: FormValues) => {
+    const content = JSON.stringify(v);
+    if (attempt.current.order !== content) attempt.current = { order: content, id: newClientOrderId() };
+    const result = await order.place(toRequest(v, quote.instrument_id, attempt.current.id));
+    if (result) {
+      attempt.current = { order: '', id: '' };
+      setLastOrderId(result.order.id);
     }
   };
+  const onSubmit = (v: FormValues) => (preferences?.confirm_orders === false ? send(v) : setPending(v));
 
-  const showLimit = orderType === 'Limit' || orderType === 'Stop Limit';
-  const showTrigger = orderType === 'Stop Loss' || orderType === 'Stop Limit';
+  const visible = FIELDS.filter((f) => (f === 'limitPrice' ? orderType === 'LIMIT' : side === 'BUY'));
+  const lines: [string, string][] = estimate
+    ? [
+        ['Last price', format.price(estimate.reference_price)],
+        ['Estimated price', format.price(estimate.estimated_price)],
+        ['Order value', format.money(estimate.estimated_value)],
+        ...Object.entries(estimate.estimated_charges).map(([k, v]): [string, string] => [label(k), format.money(v)]),
+        ['Total charges', format.money(estimate.estimated_total_charges)],
+        ...(side === 'BUY'
+          ? ([
+              ['Cash required', format.money(estimate.required_cash)],
+              ['Loss if stopped', format.money(estimate.risk_amount)],
+              ['Largest quantity allowed', format.count(estimate.max_quantity)],
+            ] as [string, string][])
+          : []),
+        ['Available cash', format.money(estimate.available_cash)],
+      ]
+    : [];
 
   return (
     <Card className="p-5">
       <div className="flex items-center justify-between">
         <div>
           <h3 className="text-[15px] font-semibold text-[#18181B]">Order Ticket</h3>
-          <p className="mt-0.5 text-[11.5px] text-[#71717A]">
-            Paper execution · {instrument.symbol}
-          </p>
+          <p className="mt-0.5 text-[11.5px] text-[#71717A]">Paper execution · {quote.symbol}</p>
         </div>
-        <span className="rounded-md bg-[#F4F4F5] px-2 py-0.5 text-[11px] font-medium text-[#52525B]">
-          Virtual INR
-        </span>
+        <span className="rounded-md bg-[#F4F4F5] px-2 py-0.5 text-[11px] font-medium text-[#52525B]">Virtual INR</span>
       </div>
 
+      {exchange.data && !exchange.data.execution_enabled && (
+        <div className="mt-3 rounded-lg border border-amber-200 bg-[#FFFBEB] px-3 py-2 text-[11.5px] text-[#B45309]">
+          Simulated execution is switched off on the backend.
+          {exchange.data.blocking_reasons.map((r) => (
+            <span key={r} className="block">
+              {r}
+            </span>
+          ))}
+        </div>
+      )}
+
       <form onSubmit={form.handleSubmit(onSubmit)} className="mt-4 space-y-4">
-        {/* Buy / Sell Direction Segmented Toggle */}
         <div className="grid grid-cols-2 gap-1.5 rounded-lg border border-[#E4E4E7] bg-[#F9FAFB] p-1">
-          {(['Buy', 'Sell'] as const).map((dir) => {
-            const active = side === dir;
-            return (
-              <button
-                key={dir}
-                type="button"
-                onClick={() => form.setValue('side', dir)}
-                className={cn(
-                  'rounded-md py-1.5 text-[13px] font-semibold transition-all',
-                  active && dir === 'Buy'
+          {(['BUY', 'SELL'] as const).map((dir) => (
+            <button
+              key={dir}
+              type="button"
+              aria-pressed={side === dir}
+              onClick={() => form.setValue('side', dir)}
+              className={cn(
+                'rounded-md py-1.5 text-[13px] font-semibold transition-all',
+                side !== dir
+                  ? 'text-[#52525B] hover:text-[#18181B]'
+                  : dir === 'BUY'
                     ? 'bg-[#16A34A] text-white shadow-xs'
-                    : active && dir === 'Sell'
-                      ? 'bg-[#DC2626] text-white shadow-xs'
-                      : 'text-[#52525B] hover:text-[#18181B]'
-                )}
-              >
-                {dir}
-              </button>
-            );
-          })}
+                    : 'bg-[#DC2626] text-white shadow-xs'
+              )}
+            >
+              {label(dir)}
+            </button>
+          ))}
         </div>
 
-        {/* Order Type */}
         <div className="space-y-1.5">
-          <Label>Order type</Label>
-          <Select
-            value={orderType}
-            onValueChange={(val) => form.setValue('orderType', val as OrderType)}
-          >
-            <SelectTrigger>
+          <Label htmlFor="order-type">Order type</Label>
+          <Select value={orderType} onValueChange={(v) => form.setValue('orderType', v as FormValues['orderType'])}>
+            <SelectTrigger id="order-type">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="Market">Market</SelectItem>
-              <SelectItem value="Limit">Limit</SelectItem>
-              <SelectItem value="Stop Loss">Stop Loss (SL)</SelectItem>
-              <SelectItem value="Stop Limit">Stop Limit</SelectItem>
+              <SelectItem value="MARKET">Market</SelectItem>
+              <SelectItem value="LIMIT">Limit</SelectItem>
             </SelectContent>
           </Select>
         </div>
 
-        {/* Quantity */}
         <div className="space-y-1.5">
-          <div className="flex items-center justify-between">
-            <Label htmlFor="order-qty">Quantity (units)</Label>
-            <span className="text-[11px] text-[#71717A]">Lot: {instrument.lotSize}</span>
-          </div>
-          <Input
-            id="order-qty"
-            type="number"
-            min={1}
-            step={1}
-            {...form.register('quantity')}
-          />
-          {form.formState.errors.quantity && (
-            <p className="text-[11.5px] text-[#DC2626]">
-              {form.formState.errors.quantity.message}
+          <Label htmlFor="order-qty">Quantity (shares)</Label>
+          <Input id="order-qty" inputMode="numeric" {...form.register('quantity')} />
+          {errors.quantity && <p className="text-[11.5px] text-[#DC2626]">{errors.quantity.message}</p>}
+        </div>
+
+        <div className="grid grid-cols-2 gap-3">
+          {visible.map((name) => (
+            <div key={name} className={cn('space-y-1.5', name === 'limitPrice' && 'col-span-2')}>
+              <Label htmlFor={`order-${name}`}>{FIELD_LABEL[name]}</Label>
+              <Input id={`order-${name}`} inputMode="decimal" {...form.register(name)} />
+              {errors[name] && <p className="text-[11px] text-[#DC2626]">{errors[name]?.message}</p>}
+            </div>
+          ))}
+        </div>
+
+        <div className="space-y-2 rounded-lg border border-[#E4E4E7] bg-[#F9FAFB] p-3 text-[12px]" aria-live="polite">
+          {lines.map(([name, value]) => (
+            <div key={name} className="flex items-center justify-between">
+              <span className="text-[#71717A]">{name}</span>
+              <span className="font-medium text-[#18181B] tabular-nums">{value}</span>
+            </div>
+          ))}
+          {!estimate && (
+            <p className={preview.isError ? 'text-[#DC2626]' : 'text-[#71717A]'}>
+              {preview.isError
+                ? errorText(preview.error)
+                : parsed.success
+                  ? 'Checking the order with the risk engine…'
+                  : 'Complete the order to see its price, charges and risk check.'}
             </p>
           )}
-          <div className="flex flex-wrap gap-1.5 pt-0.5">
-            {[10, 25, 50, 100].map((preset) => (
-              <button
-                key={preset}
-                type="button"
-                onClick={() => form.setValue('quantity', preset, { shouldValidate: true })}
-                className="rounded border border-[#E4E4E7] bg-white px-2 py-0.5 text-[11px] font-medium text-[#52525B] hover:bg-[#F4F4F5]"
-              >
-                {preset}
-              </button>
-            ))}
-          </div>
         </div>
 
-        {/* Conditional Limit & Trigger Prices */}
-        {(showLimit || showTrigger) && (
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            {showLimit && (
-              <div className="space-y-1.5">
-                <Label htmlFor="limit-price">Limit price (₹)</Label>
-                <Input
-                  id="limit-price"
-                  type="number"
-                  step="0.05"
-                  {...form.register('limitPrice')}
-                />
-                {form.formState.errors.limitPrice && (
-                  <p className="text-[11px] text-[#DC2626]">
-                    {form.formState.errors.limitPrice.message}
-                  </p>
-                )}
-              </div>
-            )}
-
-            {showTrigger && (
-              <div className="space-y-1.5">
-                <Label htmlFor="trigger-price">Trigger price (₹)</Label>
-                <Input
-                  id="trigger-price"
-                  type="number"
-                  step="0.05"
-                  {...form.register('triggerPrice')}
-                />
-                {form.formState.errors.triggerPrice && (
-                  <p className="text-[11px] text-[#DC2626]">
-                    {form.formState.errors.triggerPrice.message}
-                  </p>
-                )}
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* Optional Bracket SL & Target */}
-        <div className="grid grid-cols-2 gap-3">
-          <div className="space-y-1.5">
-            <Label htmlFor="order-sl">Stop Loss (₹)</Label>
-            <Input id="order-sl" type="number" step="0.05" {...form.register('stopLoss')} />
-          </div>
-          <div className="space-y-1.5">
-            <Label htmlFor="order-target">Target (₹)</Label>
-            <Input id="order-target" type="number" step="0.05" {...form.register('target')} />
-          </div>
-        </div>
-
-        {/* Pre-Trade Cost, Fees & Slippage Breakdown */}
-        <div className="space-y-2 rounded-lg border border-[#E4E4E7] bg-[#F9FAFB] p-3 text-[12px]">
-          <div className="flex items-center justify-between">
-            <span className="text-[#71717A]">Est. fill price</span>
-            <span className="font-medium text-[#18181B] tabular-nums">
-              ₹{formatPrice(estimatedFillPrice, 2, numberFormat)}
-            </span>
-          </div>
-          <div className="flex items-center justify-between">
-            <span className="text-[#71717A]">Notional value</span>
-            <span className="font-medium text-[#18181B] tabular-nums">
-              {formatINR(notionalValue, { numberFormat })}
-            </span>
-          </div>
-          <div className="flex items-center justify-between">
-            <span className="text-[#71717A]">
-              Transaction cost ({settings.execution.transactionCostPct.toFixed(2)}%) + taxes
-            </span>
-            <span className="font-medium text-[#18181B] tabular-nums">
-              ₹{formatPrice(brokerageAndFees + exchangeTaxes, 2, numberFormat)}
-            </span>
-          </div>
-          <div className="flex items-center justify-between">
-            <span className="text-[#71717A]">
-              Est. slippage ({settings.execution.slippagePct.toFixed(2)}%)
-            </span>
-            <span className="font-medium text-[#18181B] tabular-nums">
-              ₹{formatPrice(slippageCost, 2, numberFormat)}
-            </span>
-          </div>
-          <div className="flex items-center justify-between">
-            <span className="text-[#71717A]">
-              Est. margin required ({instrument.category === 'INDEX' ? '10%' : '20%'})
-            </span>
-            <span className="font-medium text-[#18181B] tabular-nums">
-              {formatINR(estimatedMarginRequired, { numberFormat })}
-            </span>
-          </div>
-          <div className="flex items-center justify-between border-t border-[#E4E4E7] pt-2">
-            <span className="font-medium text-[#18181B]">Available virtual balance</span>
-            <span className="font-semibold text-[#18181B] tabular-nums">
-              {formatINR(availableBalance, { numberFormat })}
-            </span>
-          </div>
-        </div>
-
-        {exceedsBalance && (
+        {estimate && (!estimate.accepted || estimate.outcome === 'RESIZED') && (
           <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-[#FFFBEB] px-3 py-2 text-[11.5px] text-[#B45309]">
             <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-            <span>
-              Estimated margin exceeds available virtual balance ({formatINR(availableBalance, { numberFormat })}). Reduce quantity or adjust capital in Settings.
-            </span>
+            <div>
+              {estimate.accepted
+                ? `The risk engine would reduce this order to ${format.count(estimate.approved_quantity)} shares.`
+                : 'This order would be rejected:'}
+              {estimate.reasons.map((r) => (
+                <span key={r} className="block">
+                  {r}
+                </span>
+              ))}
+            </div>
           </div>
         )}
 
-        {/* Execution Controls */}
         <div className="flex items-center gap-2 pt-1">
-          <Button
-            type="button"
-            variant="outline"
-            onClick={() => form.reset()}
-            className="w-24"
-          >
+          <Button type="button" variant="outline" onClick={() => form.reset()} className="w-24">
             Reset
           </Button>
           <Button
             type="submit"
-            disabled={exceedsBalance}
+            disabled={order.isPending}
             className={cn(
               'flex-1 text-white',
-              side === 'Buy'
-                ? 'bg-[#16A34A] hover:bg-[#15803D]'
-                : 'bg-[#DC2626] hover:bg-[#B91C1C]'
+              side === 'BUY' ? 'bg-[#16A34A] hover:bg-[#15803D]' : 'bg-[#DC2626] hover:bg-[#B91C1C]'
             )}
           >
-            Place {side} Order
+            {order.isPending ? 'Sending…' : `Place ${label(side)} Order`}
           </Button>
         </div>
-
-        {lastExecutedSummary && (
-          <div className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-[#ECFDF5] px-3 py-2 text-[12px] text-[#15803D]">
-            <CheckCircle2 className="h-4 w-4 shrink-0" />
-            <span>Submitted: {lastExecutedSummary}</span>
-          </div>
+        {order.isError && (
+          <p role="alert" className="text-[12px] text-[#DC2626]">
+            {errorText(order.error)}
+          </p>
         )}
       </form>
 
+      {lastOrderId && (
+        <div className="mt-4 rounded-lg border border-[#E4E4E7] p-3">
+          <h4 className="mb-1.5 text-[12.5px] font-semibold text-[#18181B]">Your last order</h4>
+          <OrderDetails orderId={lastOrderId} />
+        </div>
+      )}
+
       <ConfirmDialog
-        open={confirmOpen}
-        onOpenChange={setConfirmOpen}
-        title={`Confirm Paper ${pendingValues?.side ?? ''} Order`}
+        open={pending !== null}
+        onOpenChange={(open) => !open && setPending(null)}
+        title="Send this paper order?"
         description={
-          pendingValues
-            ? `${pendingValues.side} ${pendingValues.quantity} units of ${instrument.symbol} (${pendingValues.orderType}) at est. ₹${formatPrice(estimatedFillPrice, 2, numberFormat)}. Total estimated charges: ₹${formatPrice(totalCharges, 2, numberFormat)}.`
+          pending
+            ? `${label(pending.side)} ${pending.quantity} ${quote.symbol}, ${pending.orderType === 'LIMIT' ? `limit ₹${pending.limitPrice}` : 'at market'}` +
+              (pending.side === 'BUY'
+                ? `, stop-loss ₹${pending.stopLoss}${pending.target ? `, target ₹${pending.target}` : ''}`
+                : '') +
+              '. The risk engine makes the final decision when it receives the order.'
             : ''
         }
-        confirmLabel={`Confirm ${pendingValues?.side ?? 'Order'}`}
+        confirmLabel="Send order"
         onConfirm={() => {
-          if (pendingValues) executeOrder(pendingValues);
+          if (pending) void send(pending);
         }}
       />
     </Card>

@@ -1,3 +1,4 @@
+import { DEMO } from '@/demo/mode';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ColorType,
@@ -18,17 +19,20 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { TimeframeSelector } from '@/components/shared/TimeframeSelector';
-import { computeEMA, computeSMA } from '@/lib/marketData';
-import { cn, formatPrice } from '@/lib/utils';
+import { computeEMA, computeSMA } from '@/lib/indicators';
+import { errorText } from '@/lib/api';
+import { cn } from '@/lib/utils';
+import { TONE_CLASS, dateTime, tone, useFormat } from '@/hooks/useFormat';
+import { LIVE_TIMEFRAMES, aggregate, useLiveCandles, type Bar } from '@/hooks/useLiveMarket';
+import { useSession } from '@/hooks/useSession';
+import { useQuotes, useSelectedQuote } from '@/hooks/useTrading';
 import { useAppStore } from '@/store/useAppStore';
-import { useCandleSeriesQuery, useInstrumentsQuery } from '@/hooks/useTradingQueries';
-import type { CandleBar, ChartTimeframe } from '@/types/trading';
 
-const TIMEFRAMES: ChartTimeframe[] = ['1m', '5m', '15m', '1H', '1D'];
+const IST_OFFSET_S = 19_800; // the chart library draws UTC: shifted so the axis reads IST
+const VISIBLE_BARS = 120;
 
 interface CandlestickChartProps {
   height?: number;
-  showInstrumentDropdown?: boolean;
   subtitleTag?: string;
   className?: string;
 }
@@ -42,31 +46,31 @@ function formatVolumeShort(vol: number): string {
 
 export function CandlestickChart({
   height = 360,
-  showInstrumentDropdown = true,
-  subtitleTag = 'Historical simulation',
+  subtitleTag = DEMO ? 'Historical market data' : 'Delayed market data',
   className,
 }: CandlestickChartProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
 
-  const selectedSymbol = useAppStore((s) => s.selectedInstrumentSymbol);
-  const setSelectedInstrument = useAppStore((s) => s.setSelectedInstrument);
+  const { token } = useSession();
+  const { quote, select } = useSelectedQuote();
   const timeframe = useAppStore((s) => s.chartTimeframe);
   const setTimeframe = useAppStore((s) => s.setChartTimeframe);
-  const numberFormat = useAppStore((s) => s.settings.regional.numberFormat);
-  const currency = useAppStore((s) => s.settings.regional.currency);
+  const format = useFormat();
 
-  const { data: instruments = [] } = useInstrumentsQuery();
-  const { data } = useCandleSeriesQuery(selectedSymbol, timeframe);
+  const board = useQuotes();
+  const candles = useLiveCandles(token, quote, timeframe);
 
   const [showVolume, setShowVolume] = useState(true);
   const [showSma20, setShowSma20] = useState(false);
   const [showEma50, setShowEma50] = useState(false);
   const [expanded, setExpanded] = useState(false);
-  const [hoveredBar, setHoveredBar] = useState<CandleBar | null>(null);
+  const [hoveredBar, setHoveredBar] = useState<Bar | null>(null);
 
-  const instrument = data?.instrument;
-  const bars = data?.bars ?? [];
+  const bars = useMemo(
+    () => aggregate(candles.data ?? [], timeframe).map((b) => ({ ...b, time: b.time + IST_OFFSET_S })),
+    [candles.data, timeframe]
+  );
 
   const activeBar = hoveredBar ?? bars[bars.length - 1] ?? null;
 
@@ -187,7 +191,8 @@ export function CandlestickChart({
       );
     }
 
-    chart.timeScale().fitContent();
+    if (timeframe === '1D') chart.timeScale().fitContent();
+    else chart.timeScale().setVisibleLogicalRange({ from: Math.max(0, bars.length - VISIBLE_BARS), to: bars.length + 3 });
 
     chart.subscribeCrosshairMove((param) => {
       if (!param.time) {
@@ -227,16 +232,21 @@ export function CandlestickChart({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [expanded]);
 
-  if (!instrument) {
+  if (!quote) {
     return (
       <Card className="p-5">
-        <div className="h-[360px] animate-pulse rounded-lg bg-[#F9FAFB]" />
+        {board.isError ? (
+          <p className="text-[12.5px] text-[#DC2626]">{errorText(board.error)}</p>
+        ) : board.data ? (
+          <p className="text-[12.5px] text-[#71717A]">No instruments are enabled in the registry.</p>
+        ) : (
+          <div className="h-[360px] animate-pulse rounded-lg bg-[#F9FAFB]" />
+        )}
       </Card>
     );
   }
 
-  const isPositive = instrument.change >= 0;
-  const barPositive = activeBar ? activeBar.close >= activeBar.open : isPositive;
+  const barPositive = activeBar !== null && activeBar.close >= activeBar.open;
 
   return (
     <>
@@ -256,44 +266,38 @@ export function CandlestickChart({
       {/* Card Top Instrument Header */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#F4F4F5] px-5 py-3.5">
         <div className="flex flex-wrap items-center gap-2.5">
-          {showInstrumentDropdown ? (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <button
                   type="button"
                   className="inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[15px] font-semibold text-[#18181B] transition-colors hover:bg-[#F4F4F5]"
                 >
-                  {instrument.symbol}
+                  {quote.symbol}
                   <ChevronDown className="h-3.5 w-3.5 text-[#71717A]" />
                 </button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="start" className="max-h-72 w-56 overflow-y-auto">
-                <DropdownMenuLabel>Indices &amp; Stocks</DropdownMenuLabel>
+                <DropdownMenuLabel>Instruments</DropdownMenuLabel>
                 <DropdownMenuSeparator />
-                {instruments.map((item) => (
+                {(board.data?.quotes ?? []).map((item) => (
                   <DropdownMenuCheckboxItem
-                    key={item.symbol}
-                    checked={item.symbol === instrument.symbol}
-                    onCheckedChange={() => setSelectedInstrument(item.symbol)}
+                    key={item.instrument_id}
+                    checked={item.instrument_id === quote.instrument_id}
+                    onCheckedChange={() => select(item.instrument_id)}
                   >
                     <span className="flex w-full items-center justify-between gap-2">
                       <span className="font-medium">{item.symbol}</span>
                       <span className="text-[11px] text-[#71717A] tabular-nums">
-                        {formatPrice(item.lastPrice, 2, numberFormat)}
+                        {format.price(item.last_price)}
                       </span>
                     </span>
                   </DropdownMenuCheckboxItem>
                 ))}
               </DropdownMenuContent>
             </DropdownMenu>
-          ) : (
-            <span className="text-[15px] font-semibold text-[#18181B]">
-              {instrument.symbol}
-            </span>
-          )}
 
           <span className="text-[12px] text-[#71717A]">
-            {instrument.name} · {instrument.exchange}
+            {quote.name} · NSE
           </span>
           <span className="rounded bg-[#F4F4F5] px-1.5 py-0.5 text-[11px] font-medium text-[#52525B]">
             {timeframe}
@@ -302,18 +306,10 @@ export function CandlestickChart({
 
         <div className="flex items-baseline gap-2.5 tabular-nums">
           <span className="text-[20px] font-semibold tracking-tight text-[#18181B]">
-            {formatPrice(instrument.lastPrice, 2, numberFormat)}
+            {format.price(quote.last_price)}
           </span>
-          <span
-            className={cn(
-              'text-[12.5px] font-medium',
-              isPositive ? 'text-[#16A34A]' : 'text-[#DC2626]'
-            )}
-          >
-            {isPositive ? '+' : '−'}
-            {formatPrice(Math.abs(instrument.change), 2, numberFormat)} (
-            {isPositive ? '+' : '−'}
-            {Math.abs(instrument.changePercent).toFixed(2)}%)
+          <span className={cn('text-[12.5px] font-medium', TONE_CLASS[tone(quote.change)])}>
+            {format.signedMoney(quote.change)} ({format.signedPercent(quote.change_pct)})
           </span>
         </div>
       </div>
@@ -322,7 +318,7 @@ export function CandlestickChart({
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#F4F4F5] px-5 py-2.5">
         <div className="flex items-center gap-2">
           <TimeframeSelector
-            options={TIMEFRAMES}
+            options={LIVE_TIMEFRAMES}
             value={timeframe}
             onChange={setTimeframe}
           />
@@ -389,19 +385,19 @@ export function CandlestickChart({
             <span>
               <span className="text-[#71717A]">O </span>
               <span className="font-medium text-[#18181B]">
-                {formatPrice(activeBar.open, 2, numberFormat)}
+                {format.price(activeBar.open)}
               </span>
             </span>
             <span>
               <span className="text-[#71717A]">H </span>
               <span className="font-medium text-[#18181B]">
-                {formatPrice(activeBar.high, 2, numberFormat)}
+                {format.price(activeBar.high)}
               </span>
             </span>
             <span>
               <span className="text-[#71717A]">L </span>
               <span className="font-medium text-[#18181B]">
-                {formatPrice(activeBar.low, 2, numberFormat)}
+                {format.price(activeBar.low)}
               </span>
             </span>
             <span>
@@ -412,19 +408,24 @@ export function CandlestickChart({
                   barPositive ? 'text-[#16A34A]' : 'text-[#DC2626]'
                 )}
               >
-                {formatPrice(activeBar.close, 2, numberFormat)}
+                {format.price(activeBar.close)}
               </span>
             </span>
             <span>
               <span className="text-[#71717A]">Vol </span>
               <span className="font-medium text-[#18181B]">
-                {hoveredBar ? formatVolumeShort(activeBar.volume) : instrument.volumeLabel}
+                {formatVolumeShort(activeBar.volume)}
               </span>
             </span>
           </div>
         )}
 
-        {showVolume && (
+        {candles.isLoading && <div className="h-[360px] animate-pulse rounded-lg bg-[#F9FAFB]" />}
+        {candles.isError && <p className="p-4 text-[12.5px] text-[#DC2626]">{errorText(candles.error)}</p>}
+        {candles.data && bars.length === 0 && (
+          <p className="p-4 text-[12.5px] text-[#71717A]">No archived bars for {quote.symbol}.</p>
+        )}
+        {showVolume && bars.length > 0 && (
           <span className="pointer-events-none absolute bottom-14 left-6 z-10 text-[10.5px] font-medium text-[#71717A]">
             Volume
           </span>
@@ -435,8 +436,8 @@ export function CandlestickChart({
 
       {/* Bottom Exchange / Currency Strip */}
       <div className="flex items-center justify-between border-t border-[#F4F4F5] px-5 py-2 text-[11px] text-[#71717A]">
-        <span>{instrument.exchange}</span>
-        <span>{currency}</span>
+        <span>Last price as of {dateTime(quote.as_of)} IST · {board.data?.provider}</span>
+        <span>INR</span>
       </div>
     </Card>
     </>

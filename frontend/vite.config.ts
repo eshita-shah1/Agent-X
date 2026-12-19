@@ -14,6 +14,8 @@ export default defineConfig(({ mode }) => {
       },
     },
     server: {
+      // Lets a temporary tunnel (Cloudflare quick tunnel / ngrok) reach the dev server for sharing.
+      allowedHosts: ['.trycloudflare.com', '.ngrok-free.app'],
       proxy: {
         '/api': { target: apiTarget, changeOrigin: true },
         '/health': { target: apiTarget, changeOrigin: true },

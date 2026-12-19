@@ -1,164 +1,343 @@
 # Agent-X
 
-**Autonomous intraday paper-trading agent for the Indian NSE market.**
+Agent-X is an autonomous intraday paper-trading system for Indian equities (NSE). It collects 5-minute market data, runs rule-based strategies on it, checks every trade against the user's risk limits and fills orders on a simulated exchange. It also includes backtesting, a Buy-and-Hold benchmark, a trade journal and a web interface.
 
-Agent-X is a deterministic quantitative trading and risk-management system with AI-assisted explanations. It collects market data, evaluates strategies, backtests them, compares them with Buy-and-Hold, and paper-trades through a custom Mock Exchange under strict risk controls.
+> **Paper trading only.** Agent-X has no broker integration and cannot place real orders or move real money.
 
-> **Paper trading only.** There is no real-money execution, no broker order placement and no real capital movement anywhere in this codebase, and none will be added.
+## Contents
 
-## Core principles
+- [Features](#features)
+- [How it works](#how-it-works)
+- [Tech stack](#tech-stack)
+- [Quick start: the demo](#quick-start-the-demo)
+- [Development setup](#development-setup)
+- [Configuration](#configuration)
+- [Running the agent](#running-the-agent)
+- [Testing](#testing)
+- [API](#api)
+- [Project structure](#project-structure)
+- [Project status](#project-status)
+- [Known limitations](#known-limitations)
+- [Documentation](#documentation)
 
-- **Deterministic trading.** Strategy, selection, risk and execution logic is deterministic and independently testable. An LLM may explain decisions but can never generate signals, authorize orders, or change risk settings or strategy parameters.
-- **Data integrity first.** No fabricated candles, no silent provider switching, no stale data authorizing entries. Raw provider data and adjusted data are stored separately and raw data is never overwritten.
-- **Three distinct components** sharing common infrastructure without being tightly coupled:
-  1. Strategy Backtesting Engine
-  2. Buy-and-Hold Benchmark Engine
-  3. Delayed Live Market Paper-Trading Engine (its execution-delay model is a separate design decision; the observed Yahoo data itself is near-real-time)
-- **Backtests are advisory.** Results never automatically enable strategies or modify strategy parameters, selection or risk settings.
-- **Risk enforced at the execution boundary**, inside the Mock Exchange.
-- **User isolation.** Every user has independent accounts, positions, history and configuration.
+## Features
 
-## Status
+- **Market data:** a PostgreSQL archive of 5-minute candles from Yahoo Finance for 10 NSE shares, with validation, gap and freshness reporting, and a record of where each candle came from.
+- **Strategies:** five long-only intraday strategies, with one selected per share each day according to market conditions.
+- **Trading agent:** can be started, paused, resumed and stopped; records every decision it makes.
+- **Risk engine:** limits on risk per trade, position size, exposure, daily loss and drawdown, plus a kill switch.
+- **Mock Exchange:** simulated fills with slippage, taxes and fees, and a full cash ledger.
+- **Backtesting:** reproducible runs on archived data, compared with Buy-and-Hold of the same share.
+- **Explanations:** rule-based explanations of signals, orders, fills and trading days, with optional rewording by a language model.
+- **Trade journal:** automatic entries, notes, tags, search, reflections and analytics.
+- **User accounts:** each user has a separate virtual account, agent, portfolio and history.
 
-| Phase | Scope | Status |
+## How it works
+
+```mermaid
+flowchart LR
+    Y[Yahoo Finance] --> M[Market data archive]
+    M --> BT[Backtesting and<br/>benchmark]
+    M --> AG[Trading agent]
+    ST[Strategies] --> BT
+    ST --> AG
+    AG --> O[Order service]
+    U[Manual orders] --> O
+    O --> R[Risk engine]
+    R --> X[Mock Exchange]
+    X --> P[Portfolio, explanations<br/>and journal]
+```
+
+For each trading session, the agent:
+
+1. Classifies each share at 09:30 IST as trending, ranging or undetermined, using ADX(14).
+2. Locks in the highest-priority strategy suited to that regime. It does not trade a share whose regime is undetermined.
+3. Evaluates the strategy on each completed 5-minute candle.
+4. Sends entry signals to the risk engine, which approves, resizes or rejects them.
+5. Has approved orders filled at the open of the next eligible candle.
+6. Closes positions on an exit signal, stop-loss or target, and from 15:15 IST exits any position it still holds.
+
+### Strategies
+
+| Strategy | Entry | Regime |
 |---|---|---|
-| 0 | Requirement validation and data research | Done (decisions recorded with the project owner) |
-| 1 | Backend foundation: FastAPI, PostgreSQL, Alembic, JWT auth, user isolation, base schema, Docker, tests | Approved, committed and pushed |
-| 2 | Market-data foundation: instrument registry, Yahoo/`yfinance` adapter, validation, archive with provenance, ingestion jobs, coverage/freshness, authenticated APIs | Approved, committed and pushed |
-| 3 | Indicators, five strategies, regime classification and session-locked selection, backtesting engine (NEXT_BAR_OPEN_V1), Buy-and-Hold benchmark, persisted user-owned backtest runs and APIs (approved decisions D1-D19) | **Implemented, tested and approved by the owner** |
-| 4 | Risk engine and Mock Exchange | **Approved by the owner (2026-11-12).** Simulation-only staging approved; the staging run on real fresh data is pending the 2026-11-12 session. Simulated fills stay disabled outside staging until the real-environment items in [docs/D4_EXECUTION_READINESS.md](docs/D4_EXECUTION_READINESS.md) §7.3 |
-| 5 | Agent orchestration | **Implemented, merged to `main` and tagged `phase-5-agent-orchestration`**. Runs SIGNALS_ONLY while execution is disabled; end-to-end paper execution awaits decision D15 ([docs/PHASE5.md](docs/PHASE5.md)) |
-| 6 | LLM explanations and trading journal | **Approved and merged to `main`** (PR #6); development database migrated to `0013` ([docs/PHASE6.md](docs/PHASE6.md)). Backtesting and Buy-and-Hold, the original Phase 6, were delivered in Phase 3 |
-| 7 | (LLM layer and trading journal, moved into Phase 6) | Delivered in Phase 6 |
-| 8 | Production hardening, reliability, security and deployment readiness | **Implemented and tested, pending owner review** (branch `phase-8-hardening`, uncommitted; migration `0014` not yet applied to the development database). Provider-neutral: nothing is deployed ([docs/PHASE8.md](docs/PHASE8.md)) |
+| Opening Range Breakout (`ORB`) | Close above the high of the first 15 minutes | Trending |
+| VWAP Cross (`VWAP`) | Close crosses above the session VWAP | Trending |
+| EMA Crossover (`EMA_CROSSOVER`) | EMA(9) crosses above EMA(21) | Trending |
+| Supertrend (`SUPERTREND`) | Supertrend turns from down to up | Trending |
+| RSI + Bollinger (`RSI_BOLLINGER`) | Close below the lower band with RSI(14) below 30 | Ranging |
 
-Each phase is reviewed and approved by the project owner before it is committed, tagged (`phase-N-...`) and followed by the next. Futures support stays disabled until genuine contract-specific data exists; equities come first.
+`SUPERTREND` currently trades in backtests only. It does not set a stop-loss, and the agent refuses entries without one.
 
-**What exists today:** user registration and JWT login, a per-user virtual account with an immutable initial-capital baseline, health endpoints, and a market-data foundation: 10 NSE equities registered (NIFTY/BANKNIFTY futures are disabled placeholders), a Yahoo Finance adapter, a validated PostgreSQL archive of 5-minute candles with provenance, restatement tracking, raw/adjusted separation, coverage and freshness reporting, ingestion jobs and authenticated market-data APIs. The first 60-day backfill was collected and its actual coverage is documented in [docs/MARKET_DATA.md](docs/MARKET_DATA.md).
+### Design rules
 
-Phase 3 adds the following:
-- **Strategy layer:** deterministic indicators, and five long-only intraday strategies (ORB, VWAP cross, EMA crossover, RSI/Bollinger mean reversion, Supertrend) with approved initial defaults.
-- **Selection:** regime classification (ADX at 09:30 IST), and per-instrument strategy selection locked for each session.
-- **Backtesting engine:** next-bar-open fills, stop-first protective exits, mandatory 15:15 square-off, configurable costs (default zero, `GROSS_OF_COSTS`) and Decimal accounting.
-- **Benchmark:** an independent Buy-and-Hold comparison.
-- **Fingerprints:** SHA-256 fingerprints for reproducibility.
-- **Runs:** user-owned, immutable backtest runs started through the API as background jobs.
-
-Backtests are advisory and never select or activate strategies; about 60 days of data is not statistically sufficient (see [docs/BACKTESTING.md](docs/BACKTESTING.md)).
-
-Phase 4 adds a deterministic risk engine and a Mock Exchange (orders, fills at the next bar's open, an Indian-equity component cost model, append-only cash ledger, long-only positions, risk-state refresh); execution is disabled by default; for the MVP, fills will be **simulation-only** on unverified Yahoo Finance data once approved ([docs/D4_EXECUTION_READINESS.md](docs/D4_EXECUTION_READINESS.md)). **Five-year intraday backtesting is not available at launch**: Yahoo provides about 60 days of 5-minute history and the archive grows only prospectively.
-
-The Phase 3 backtest and the Phase 4 Mock Exchange are separate: backtests simulate their own NEXT_BAR_OPEN_V1 fills
-and never place orders. Phase 5 adds the autonomous paper-trading agent ([docs/PHASE5.md](docs/PHASE5.md)).
-
-Phase 6 adds understanding and review, not control:
-- **Explanations:** layered explanations of signals, agent decisions, risk decisions, orders, fills and trading days,
-  built only from stored records, with their evidence.
-- **Optional LLM narrative:** disabled by default; a local OpenAI-compatible server or Claude can be used. Every number
-  a narrative states must come from the facts, and any failure falls back to the rule-based text.
-- **Trading journal:** automatic entries from trading records, manual notes, tags, full-text search, reflections and
-  descriptive analytics.
-
-The LLM never generates signals, sizes, submits or changes anything ([docs/PHASE6.md](docs/PHASE6.md)). There is no
-live trading.
-
-Agent execution approval (D15) and the Phase 4 staging run (B9) remain separate, outstanding milestones.
-
-**Market data in brief** (details and evidence in [docs/MARKET_DATA.md](docs/MARKET_DATA.md)):
-
-- Yahoo Finance is the approved MVP provider. Its data is accepted as delivered, with its limitations detected and documented, never relabelled.
-- In testing, Yahoo's 5-minute data was **near-real-time**: the latest row is the bar still forming. No fixed delay is assumed or guaranteed. Only *finalised* bars (ended at least 60 s ago, provisional) are archived.
-- Prices are provider-native and labelled `UNVERIFIED_PROVIDER_NATIVE`: Yahoo's `Close` is split-adjusted even unadjusted. Which prices may feed simulated fills is decided in Phase 4.
-- The first observation of a bar stays canonical; later differing observations are kept as separate versions.
-- Holidays are not authoritatively known: closures are *inferred* and labelled so; other absences stay unexplained.
-- Ingestion is operator-initiated (CLI or API); nothing runs on start-up and there is no scheduler. Any authenticated user may trigger it locally; this must be restricted to an operator before hosted deployment.
-- Provider precision is kept; prices are not normalised to tick sizes. Futures are disabled.
+- Strategy, risk and execution logic is deterministic. A language model can explain decisions but cannot make or change them.
+- Every order, manual or automatic, goes through the same risk engine.
+- Prices older than 15 minutes cannot open a position, and missing candles are never filled in.
+- Backtest results never change strategies, settings or the agent.
 
 ## Tech stack
 
-Python 3.14 · FastAPI · PostgreSQL 18 · SQLAlchemy 2 · Alembic · psycopg 3 · argon2id · PyJWT · pandas · NumPy · `yfinance` · pytest · Docker Compose.
-Optional (Phase 6): an OpenAI-compatible LLM server or the `anthropic` SDK for explanation narratives; none is required. Scheduling (e.g. APScheduler) is not used.
+| Layer | Technology |
+|---|---|
+| Backend | Python 3.14, FastAPI, SQLAlchemy 2, Alembic, psycopg 3, pandas, NumPy, yfinance |
+| Database | PostgreSQL 18 |
+| Frontend | React 18, TypeScript 5, Vite 6, Tailwind CSS, TanStack Query, Zustand, Recharts, Lightweight Charts |
+| Authentication | JWT, argon2id |
+| Testing and tooling | pytest, Ruff, Docker, GitHub Actions |
 
-## Quick start
+## Quick start: the demo
 
-Requires Python 3.14, a running native PostgreSQL with two databases (`agentx`, `agentx_test`) and a non-superuser role, and (optionally) Docker Desktop.
+The demo replays the NSE session of 18 December 2026 through the real agent, risk engine and Mock Exchange. It creates its own private database and needs no configuration.
+
+> **The demo's data files are not in this repository.** They contain Yahoo Finance prices, which must not be redistributed, so the demo does not run from a fresh clone. Project members need to copy the `*.csv.gz` files into `backend/app/demo/dataset` first.
+
+**Requirements:** Python 3.14, Node.js 20 or later, and PostgreSQL 18.
+
+**Windows** (PowerShell):
 
 ```powershell
-copy .env.example .env      # then fill in credentials and a JWT secret; never commit .env
-python -m venv .venv
+winget install Git.Git Python.Python.3.14 OpenJS.NodeJS.LTS PostgreSQL.PostgreSQL.18   # then open a new PowerShell window
+git clone https://github.com/eshita-shah1/Agent-X.git
+cd Agent-X
+py -3.14 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r backend\requirements-dev.txt
+cd frontend; npm ci; cd ..
+.\Start-AgentX-Demo.cmd
+```
+
+**macOS** (with [Homebrew](https://brew.sh)):
+
+```bash
+brew install git python@3.14 node postgresql@18
+git clone https://github.com/eshita-shah1/Agent-X.git
+cd Agent-X
+./start-agentx-demo.sh
+```
+
+When the browser opens, press **Start**. The session takes about 15 minutes at the default speed. Left alone, it should finish with 14 filled orders, no open positions and a balance of ₹1,001,119.65, from a starting ₹1,000,000.
+
+See [docs/DEMO.md](docs/DEMO.md) for the controls, full expected results and troubleshooting.
+
+## Development setup
+
+The commands below are for Windows PowerShell. On macOS, use `.venv/bin/python` in place of `.venv\Scripts\python.exe`.
+
+### 1. Create the databases
+
+Create a non-superuser PostgreSQL role, `agentx_app`, and two databases it owns: `agentx` and `agentx_test`.
+
+### 2. Configure the application
+
+```powershell
+copy .env.example .env
+```
+
+Set at least `DB_PASSWORD` and `JWT_SECRET_KEY` in `.env`. Never commit this file.
+
+### 3. Install and start the backend
+
+```powershell
+py -3.14 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r backend\requirements-dev.txt
 cd backend
 ..\.venv\Scripts\python.exe -m alembic upgrade head
-..\.venv\Scripts\python.exe -m pytest -q
 ..\.venv\Scripts\python.exe -m uvicorn --factory app.main:build_app --port 8000
 ```
 
-Interactive API docs: `http://localhost:8000/docs`. Full instructions, including Docker Compose, are in [docs/SETUP.md](docs/SETUP.md).
+### 4. Load market data
 
-**Frontend** (React + Vite; the agent panel, Trade Journal and Daily Insights use the real API, other pages are still mock data; see [docs/FRONTEND.md](docs/FRONTEND.md)):
-```bash
-cd frontend && npm ci && npm run dev    # http://localhost:5173; /api is proxied to the backend on :8000
+In a second terminal, from `backend/`:
+
+```powershell
+..\.venv\Scripts\python.exe -m app.marketdata.cli seed                # register the shares
+..\.venv\Scripts\python.exe -m app.marketdata.cli backfill --days 60  # download the available history
 ```
-Open `Agent-X.code-workspace` in VS Code to work on the backend and frontend from one window; it includes tasks for both.
+
+### 5. Start the frontend
+
+In another terminal, from the project root:
+
+```powershell
+cd frontend
+npm ci
+npm run dev
+```
+
+| Service | Address |
+|---|---|
+| Web app | http://localhost:5173 |
+| API | http://localhost:8000 |
+| API documentation | http://localhost:8000/docs |
+
+You can also run the API in Docker; see [docs/SETUP.md](docs/SETUP.md). For production images, see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+
+## Configuration
+
+Settings come from environment variables or `.env`. These are the main ones:
+
+| Variable | Purpose | Default |
+|---|---|---|
+| `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD` | Database connection | Set in `.env` |
+| `DB_NAME`, `DB_TEST_NAME` | Main and test databases; the test name must end in `_test` | Set in `.env` |
+| `JWT_SECRET_KEY` | Signs login tokens; at least 32 characters | Set in `.env` |
+| `ACCESS_TOKEN_EXPIRE_MINUTES` | Login token lifetime | Set in `.env` |
+| `EXECUTION_MODE` | Simulated order execution | `disabled` |
+| `EXCHANGE_COST_SCHEDULE_PATH` | Trading cost schedule; required to enable execution | Not set |
+| `LLM_PROVIDER` | Optional explanation rewording: `disabled`, `openai_compatible` or `anthropic` | `disabled` |
+
+All settings are described in [.env.example](.env.example) and [docs/SETUP.md](docs/SETUP.md).
+
+**Enabling simulated execution.** With the default settings, the agent records signals but places no orders. To simulate trades on Yahoo data, set `EXECUTION_MODE=simulation_provider_native` along with an approval reference, one approved provider and a cost schedule. The application refuses to start if any of these is missing. See [docs/D4_EXECUTION_READINESS.md](docs/D4_EXECUTION_READINESS.md).
+
+## Running the agent
+
+Set the risk limits on the **Risk Management** page, then configure and start the agent from the **Dashboard**.
+
+Agent-X does not schedule itself. During market hours, an external scheduler must run two commands every 5 minutes, from `backend/`:
+
+| Command | Purpose |
+|---|---|
+| `python -m app.ops.cli daily` | Downloads new candles |
+| `python -m app.agent.cli cycle` | Runs one cycle for every configured agent, about 2 minutes later |
+
+On Windows, two scripts register these as scheduled tasks:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\windows\register_ingestion_task.ps1
+powershell -ExecutionPolicy Bypass -File scripts\windows\register_agent_task.ps1
+```
+
+Other useful commands:
+
+| Command | Purpose |
+|---|---|
+| `python -m app.agent.cli status` | Show the state of each agent |
+| `python -m app.marketdata.cli coverage --days 60` | Report gaps in the archive |
+| `python -m app.monitoring.cli health` | Check system health |
+| `python -m app.ops.cli backup --label <reason>` | Back up the database |
+
+See [docs/OPERATIONS.md](docs/OPERATIONS.md) for details.
+
+## Testing
+
+From `backend/`:
+
+```powershell
+..\.venv\Scripts\python.exe -m pytest -q                              # full suite; needs the test database
+..\.venv\Scripts\python.exe -m pytest -q --ignore=tests/integration   # faster; no database
+..\.venv\Scripts\python.exe -m ruff check .
+```
+
+From `frontend/`:
+
+```powershell
+npm run lint     # type check
+npm run build    # type check and production build
+```
+
+The suite has 1,719 backend tests and never contacts Yahoo Finance. There are no frontend unit tests yet. If your `.env` enables simulated execution, a test of the safe defaults will fail; [docs/SETUP.md](docs/SETUP.md) lists the overrides to use.
+
+CI runs the linting, migrations, tests, frontend build, dependency checks and Docker builds on pull requests and pushes to `main`.
+
+## API
+
+All endpoints are under `/api/v1`, except the health checks. Except for registration and login, they need a bearer token from `POST /api/v1/auth/login`.
+
+| Group | Covers |
+|---|---|
+| `/auth`, `/account`, `/settings` | Registration, login, account and preferences |
+| `/market` | Shares, candles, quotes, coverage and ingestion |
+| `/orders`, `/exchange` | Orders, previews and simulated execution |
+| `/portfolio` | Holdings, fills, trades, equity curve and dividends |
+| `/risk` | Limits, current usage, decisions and kill switch |
+| `/agent` | Configuration, lifecycle, decisions and events |
+| `/backtests` | Runs, trades, metrics and benchmark |
+| `/explanations`, `/journal` | Explanations, journal entries and analytics |
+| `/operator`, `/system` | Corporate actions, dividends and monitoring |
+| `/health`, `/health/ready` | Health checks, at the root rather than under `/api/v1` |
+
+See [docs/API.md](docs/API.md) for the full reference.
+
+## Project structure
+
+```
+backend/
+  app/
+    api/v1/          HTTP endpoints
+    marketdata/      data provider, validation, archive and ingestion
+    indicators/      technical indicators
+    strategies/      strategies, regime classification and selection
+    backtest/        backtesting engine and benchmark
+    backtest_runs/   running and storing backtests
+    agent/           agent lifecycle and trading cycle
+    orders/          order submission
+    risk/            risk engine
+    exchange/        Mock Exchange, costs and accounting
+    reporting/       portfolio, trade and risk views
+    explanations/    rule-based explanations
+    llm/             optional language model narrator
+    journal/         trade journal and analytics
+    monitoring/      health checks
+    ops/             ingestion, backup and staging commands
+    demo/            historical demo
+    core/, db/       configuration, security, models and sessions
+  alembic/           database migrations
+  tests/             backend tests
+frontend/            React web app
+docs/                detailed documentation
+scripts/             scheduling, staging, recovery and CI scripts
+.github/workflows/   CI and image builds
+```
+
+## Project status
+
+| Phase | Scope | Status |
+|---|---|---|
+| 1 | Backend foundation, authentication and user accounts | Complete |
+| 2 | Market data | Complete |
+| 3 | Strategies, backtesting and benchmark | Complete |
+| 4 | Risk engine and Mock Exchange | Complete; staging validation on live-session data outstanding |
+| 5 | Trading agent | Complete |
+| 6 | Explanations and trade journal (includes the original Phase 7) | Complete |
+| 8 | Security, monitoring, backups, Docker and CI | Implemented |
+| – | Web app connected to the API; historical demo | Implemented |
+
+Agent-X is not deployed anywhere. Before it is hosted, it still needs a hosting provider, database row-level security, refresh tokens, a secrets manager and several major frontend dependency upgrades. See [docs/SECURITY.md](docs/SECURITY.md).
+
+## Known limitations
+
+- Yahoo provides only about 60 days of 5-minute history, which is too little to judge whether a strategy is profitable.
+- Yahoo prices are unofficial and may be late, missing or revised.
+- Simulated fills do not model market impact, order queues or circuit limits.
+- Backtests and the Mock Exchange use different fill and cost models, so their results will not match exactly.
+- Trading is long-only and limited to 10 shares. Futures are disabled.
+- Pending orders, stops and targets are checked only during an agent cycle or while the web app is open.
+- The demo needs Yahoo Finance data that must not be redistributed, so its data files are not in the repository and must never be committed.
 
 ## Documentation
 
-- [docs/SETUP.md](docs/SETUP.md): environment, configuration, running, testing, migrations
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): structure, authentication, isolation, raw/adjusted price separation
-- [docs/MARKET_DATA.md](docs/MARKET_DATA.md): Phase 2 market-data design, verified Yahoo behaviour, archive contents, limitations, operations
-- [docs/BACKTESTING.md](docs/BACKTESTING.md): Phase 3 indicators, strategies, selection, fill model, costs, stops/targets, benchmark, fingerprints, persistence (migration 0009), relationship to Phase 4 execution and limitations
-- [docs/API.md](docs/API.md): endpoints
-- [docs/PHASE4.md](docs/PHASE4.md): risk engine, Mock Exchange, decision D4, shared contracts, limitations
-- [docs/D4_EXECUTION_READINESS.md](docs/D4_EXECUTION_READINESS.md): simulation policy, cost model, corporate actions, dividends, blockers
-- [docs/PHASE5.md](docs/PHASE5.md): the autonomous paper-trading agent: lifecycle, decisions, reconciliation, worker, migration 0012, limitations
-- [docs/PHASE6.md](docs/PHASE6.md): explanations, the optional LLM narrator and its fallback, the trading journal, analytics, migration 0013, security, limitations
-- [docs/PHASE8.md](docs/PHASE8.md): Phase 8 hardening: what changed, measurements, test plan, acceptance status
-- [docs/SECURITY.md](docs/SECURITY.md): security review, controls, dependency report, open items
-- [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md): provider-neutral deployment, environments, TLS, upgrade and rollback
-- [docs/BACKUP_RESTORE.md](docs/BACKUP_RESTORE.md): backups, verification, isolated restore check, retention, migration safety
-- [docs/MONITORING.md](docs/MONITORING.md): health endpoints, agent observability, structured logs, alerts
-- [docs/OPERATIONS.md](docs/OPERATIONS.md): daily ingestion scheduling, latency and thresholds, operators, corporate actions, dividends, the agent worker
-- [docs/STAGING.md](docs/STAGING.md) and [docs/WINDOWS_VALIDATION.md](docs/WINDOWS_VALIDATION.md): validation procedures
-- [docs/FRONTEND.md](docs/FRONTEND.md): the web UI, how it connects to the API, and page-by-page integration gaps
+| Document | Contents |
+|---|---|
+| [DEMO](docs/DEMO.md) | Demo setup, controls, expected results and troubleshooting |
+| [SETUP](docs/SETUP.md) | Installation, configuration, Docker and migrations |
+| [ARCHITECTURE](docs/ARCHITECTURE.md) | System design and module boundaries |
+| [API](docs/API.md) | Endpoint reference |
+| [FRONTEND](docs/FRONTEND.md) | Web app structure and pages |
+| [MARKET_DATA](docs/MARKET_DATA.md) | Data collection, validation and provider behaviour |
+| [BACKTESTING](docs/BACKTESTING.md) | Indicators, strategies, fill model and benchmark |
+| [PHASE4](docs/PHASE4.md) | Risk engine and Mock Exchange |
+| [D4_EXECUTION_READINESS](docs/D4_EXECUTION_READINESS.md) | Execution policy, costs and corporate actions |
+| [PHASE5](docs/PHASE5.md) | Trading agent |
+| [PHASE6](docs/PHASE6.md) | Explanations, language model narrator and journal |
+| [PHASE8](docs/PHASE8.md) | Production hardening and test results |
+| [OPERATIONS](docs/OPERATIONS.md) | Scheduling and day-to-day running |
+| [DEPLOYMENT](docs/DEPLOYMENT.md) | Production deployment |
+| [MONITORING](docs/MONITORING.md) | Health checks, logs and alerts |
+| [BACKUP_RESTORE](docs/BACKUP_RESTORE.md) | Backups and recovery |
+| [SECURITY](docs/SECURITY.md) | Security controls and open items |
+| [STAGING](docs/STAGING.md), [WINDOWS_VALIDATION](docs/WINDOWS_VALIDATION.md) | Validation procedures |
 
-## Architecture in brief
+## Disclaimer
 
-Modular monolith (FastAPI, SQLAlchemy, PostgreSQL). Dependencies point one way:
-
-```
-marketdata (archive) ──read──> backtest_runs (database runner) ──> backtest (pure engine)
-                                                                    └─> strategies + selection ──> indicators
-marketdata (archive) ──read──> orders ──> risk (engine) ──> exchange (Mock Exchange, costs, accounting)
-api/v1 (auth, account, market, backtests, trading, operator, agent) ──> services above
-agent ──> orders (OrderService) ──> risk ──> exchange                       (Phase 5)
-api/v1 (explanations, journal) ──> explanations, journal ──read──> all of the records above   (Phase 6)
-                                   └──> llm (optional narrator: settings in, validated text out)
-```
-
-The pure layers (indicators, strategies, selection, backtest engine) have no database, network, clock or LLM
-dependencies. The Phase 3 backtest and the Phase 4 execution path never import each other. Nothing below the API imports
-the Phase 6 packages, which write only journal and explanation tables. Tests enforce these boundaries. Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
-
-## Roadmap
-
-1. **Phase 3:** strategy and backtesting layer, implemented and approved; integrated with Phase 4 (migration `0009`).
-2. **Phase 4:** risk engine and Mock Exchange, implemented. Fills stay simulation-only until decision D4 ([docs/PHASE4.md](docs/PHASE4.md)).
-3. **Decided:** the backtest and the Mock Exchange keep separate simulation models (intraday research vs delivery paper execution; [docs/BACKTESTING.md](docs/BACKTESTING.md) §9).
-4. **Phase 5:** agent orchestration, merged and tagged ([docs/PHASE5.md](docs/PHASE5.md)). Execution approval (D15) and the Phase 4 staging run (B9) are separate, outstanding milestones.
-5. **Phase 6:** LLM explanations and trading journal, implemented and approved ([docs/PHASE6.md](docs/PHASE6.md)). The LLM explains decisions only and never decides them. (This was Phase 7; Phase 6 was absorbed into Phase 3.)
-6. **Phase 8:** production hardening, implemented and pending review ([docs/PHASE8.md](docs/PHASE8.md)): logout and login lockout, security headers, production configuration checks, operator-only ingestion outside development, structured logs, readiness with migration checks, agent observability, backups and restore checks, Docker and CI. Still open before hosting: a hosting decision, PostgreSQL row-level security, refresh tokens, a secrets manager ([docs/SECURITY.md](docs/SECURITY.md) §7).
-
-## Repository layout
-
-```
-backend/    FastAPI application, Alembic migrations, tests
-frontend/   React + TypeScript + Vite web UI (agent panel, journal and insights on the real API; other pages mock)
-docs/       setup, architecture, market-data, backtesting, API and frontend documentation
-scripts/    Windows scheduling, staging and recovery (restore-check provisioning) scripts
-.github/    CI (lint, migrations, tests, frontend build, dependency audits, Docker) and a gated image release workflow
-docker-compose.yml (local), docker-compose.prod.yml (provider-neutral production), .env.example, .gitignore, .gitattributes, Agent-X.code-workspace
-```
-
-## Security note
-
-Credentials live only in git-ignored files or the deployment environment, and production refuses to start with weak secrets. Phase 8 added logout, login lockout, security headers, request-size limits, safe errors, log redaction and operator-only ingestion outside development. Items still open before hosted deployment (row-level security, refresh tokens, a secrets manager, front-end dependency majors) are in [docs/SECURITY.md](docs/SECURITY.md).
+Agent-X is a simulation. Its results do not predict future performance, and nothing in this project is investment advice.

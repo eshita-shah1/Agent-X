@@ -55,6 +55,35 @@ class VirtualAccount(UserOwnedMixin, Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
 
+class UserSettings(UserOwnedMixin, Base):
+    """Display and order-ticket preferences (migration 0015). Never a trading limit: risk limits live in
+    `risk_settings`, costs in the operator's cost schedule, capital in `virtual_accounts`. No row exists until the user
+    saves; until then the API reports the defaults of `app.preferences`."""
+
+    __tablename__ = "user_settings"
+    __table_args__ = (
+        UniqueConstraint("user_id", name="uq_user_settings_user_id"),
+        CheckConstraint("number_format IN ('INDIAN', 'INTERNATIONAL')", name="number_format_known"),
+        CheckConstraint("default_order_type IN ('MARKET', 'LIMIT')", name="default_order_type_known"),
+        CheckConstraint("default_order_quantity IS NULL OR default_order_quantity > 0", name="default_order_quantity_positive"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    display_name: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    workspace_name: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    number_format: Mapped[str] = mapped_column(String(16), nullable=False)
+    default_order_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    default_order_quantity: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    confirm_orders: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    notify_risk_alerts: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    notify_trade_updates: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    ai_narratives: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+
 class AuditEvent(Base):
     """Append-only record of security- and account-relevant events.
 

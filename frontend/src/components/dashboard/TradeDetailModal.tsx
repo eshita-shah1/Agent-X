@@ -9,108 +9,108 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
-import { DirectionBadge, TradeStatusBadge } from '@/components/shared/StatusBadge';
-import { cn, formatINR, formatPrice } from '@/lib/utils';
-import { useAppStore } from '@/store/useAppStore';
-import type { AgentTrade } from '@/types/trading';
+import { TradeStatusBadge } from '@/components/shared/StatusBadge';
+import { errorText } from '@/lib/api';
+import { cn } from '@/lib/utils';
+import { TONE_CLASS, dateTime, label, tone, useFormat } from '@/hooks/useFormat';
+import { closingOrder, usePlaceOrder } from '@/hooks/usePlaceOrder';
+import { useTrade } from '@/hooks/useTrading';
+import type { Trade } from '@/types/api';
 
 interface TradeDetailModalProps {
-  trade: AgentTrade | null;
+  trade: Trade | null;
   onClose: () => void;
 }
 
-export function TradeDetailModal({ trade, onClose }: TradeDetailModalProps) {
+export function TradeDetailModal({ trade: selected, onClose }: TradeDetailModalProps) {
   const navigate = useNavigate();
-  const closeTradePosition = useAppStore((s) => s.closeTradePosition);
-  const numberFormat = useAppStore((s) => s.settings.regional.numberFormat);
+  const format = useFormat();
+  const detail = useTrade(selected?.id ?? null);
+  const order = usePlaceOrder();
 
+  const trade = detail.data?.trade ?? selected;
   if (!trade) return null;
+  const open = trade.status === 'OPEN';
+  const pnl = open ? trade.unrealized_pnl : trade.net_pnl;
 
-  const pnl = trade.netPnl ?? 0;
-  const notional = trade.entryPrice * trade.quantity;
+  const facts: [string, string, string?][] = [
+    ['Entry price', format.price(trade.entry_price)],
+    ['Exit price', open ? 'Active position' : format.price(trade.exit_price)],
+    ['Quantity', format.count(trade.quantity)],
+    [open ? 'Unrealized P&L' : 'Net P&L', format.signedMoney(pnl), TONE_CLASS[tone(pnl)]],
+    ['Stop loss', format.price(trade.stop_loss_price)],
+    ['Target', format.price(trade.take_profit_price)],
+    ['Charges', format.money(trade.fees)],
+    ['Return', format.signedPercent(trade.return_pct)],
+    ['Risk at entry', format.money(trade.risk_amount)],
+    ['Result in R', format.ratio(trade.r_multiple)],
+    [open ? 'Last price' : 'Closed', open ? format.price(trade.mark_price) : dateTime(trade.closed_at)],
+    ['Exit reason', label(trade.exit_reason)],
+  ];
 
   return (
-    <Dialog open={Boolean(trade)} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="max-w-lg">
+    <Dialog open onOpenChange={(isOpen) => !isOpen && onClose()}>
+      <DialogContent className="max-h-[90vh] max-w-lg overflow-y-auto">
         <DialogHeader>
           <div className="flex flex-wrap items-center gap-2">
             <DialogTitle className="text-lg">
-              {trade.instrument} · {trade.id}
+              {trade.symbol} · Trade {trade.id}
             </DialogTitle>
-            <DirectionBadge direction={trade.direction} />
-            <TradeStatusBadge status={trade.status} />
+            <TradeStatusBadge trade={trade} />
           </div>
           <DialogDescription>
-            {trade.instrumentName} · {trade.strategy} · {trade.entryDate} at {trade.entryTime}
+            {label(trade.source)}
+            {trade.strategy_id && ` · ${trade.strategy_id}`} · opened {dateTime(trade.opened_at)} IST
           </DialogDescription>
         </DialogHeader>
 
         <div className="grid grid-cols-2 gap-3 rounded-lg border border-[#E4E4E7] bg-[#F9FAFB] p-3.5 text-[12.5px]">
-          <div>
-            <p className="text-[11px] text-[#71717A]">Entry Price</p>
-            <p className="mt-0.5 font-semibold text-[#18181B] tabular-nums">
-              ₹{formatPrice(trade.entryPrice, 2, numberFormat)}
-            </p>
-          </div>
-          <div>
-            <p className="text-[11px] text-[#71717A]">Exit Price</p>
-            <p className="mt-0.5 font-semibold text-[#18181B] tabular-nums">
-              {trade.exitPrice === null
-                ? 'Active Position'
-                : `₹${formatPrice(trade.exitPrice, 2, numberFormat)}`}
-            </p>
-          </div>
-          <div>
-            <p className="text-[11px] text-[#71717A]">Quantity &amp; Notional</p>
-            <p className="mt-0.5 font-semibold text-[#18181B] tabular-nums">
-              {trade.quantity} units ({formatINR(notional, { numberFormat })})
-            </p>
-          </div>
-          <div>
-            <p className="text-[11px] text-[#71717A]">Net P&amp;L</p>
-            <p
-              className={cn(
-                'mt-0.5 font-semibold tabular-nums',
-                pnl >= 0 ? 'text-[#16A34A]' : 'text-[#DC2626]'
-              )}
-            >
-              {formatINR(pnl, { showSign: true, numberFormat })}
-            </p>
-          </div>
-          <div>
-            <p className="text-[11px] text-[#71717A]">Stop Loss</p>
-            <p className="mt-0.5 font-medium text-[#18181B] tabular-nums">
-              ₹{formatPrice(trade.stopLoss, 2, numberFormat)}
-            </p>
-          </div>
-          <div>
-            <p className="text-[11px] text-[#71717A]">Target</p>
-            <p className="mt-0.5 font-medium text-[#18181B] tabular-nums">
-              ₹{formatPrice(trade.target, 2, numberFormat)}
-            </p>
-          </div>
+          {facts.map(([name, value, toneClass]) => (
+            <div key={name}>
+              <p className="text-[11px] text-[#71717A]">{name}</p>
+              <p className={cn('mt-0.5 font-semibold text-[#18181B] tabular-nums', toneClass)}>{value}</p>
+            </div>
+          ))}
+        </div>
+
+        <div>
+          <h3 className="text-[12.5px] font-semibold text-[#18181B]">Simulated fills</h3>
+          {detail.isLoading && <p className="mt-1 text-[12px] text-[#71717A]">Loading fills…</p>}
+          {detail.isError && <p className="mt-1 text-[12px] text-[#DC2626]">{errorText(detail.error)}</p>}
+          <ul className="mt-1 divide-y divide-[#F4F4F5] text-[12px] text-[#52525B] tabular-nums">
+            {detail.data?.fills.map((f) => (
+              <li key={f.id} className="flex flex-wrap justify-between gap-2 py-1.5">
+                <span>
+                  {label(f.side)} {format.count(f.quantity)} at {format.price(f.price)}
+                </span>
+                <span>
+                  charges {format.money(f.fee)} · {dateTime(f.price_as_of)}
+                </span>
+              </li>
+            ))}
+          </ul>
         </div>
 
         <DialogFooter className="flex-wrap">
-          {trade.status === 'Open' && (
+          {open && (
             <Button
               variant="dangerOutline"
-              onClick={() => {
-                closeTradePosition(trade.id);
-                onClose();
+              disabled={order.isPending}
+              onClick={async () => {
+                if (await order.place(closingOrder(trade))) onClose();
               }}
             >
-              Close Paper Position
+              Sell at Market
             </Button>
           )}
           <Button
             variant="outline"
             onClick={() => {
               onClose();
-              navigate(`/journal?instrument=${encodeURIComponent(trade.instrument)}`);
+              navigate(`/journal?instrument_id=${trade.instrument_id}`);
             }}
           >
-            Open AI Trade Journal
+            Open Journal
             <ArrowUpRight className="h-3.5 w-3.5" />
           </Button>
           <Button onClick={onClose}>Done</Button>

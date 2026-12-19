@@ -11,7 +11,8 @@ import {
   YAxis,
 } from 'recharts';
 import { Card } from '@/components/ui/card';
-import { cn, formatINR } from '@/lib/utils';
+import { cn } from '@/lib/utils';
+import { useFormat } from '@/hooks/useFormat';
 
 interface PnlBarChartProps<T extends object> {
   title: string;
@@ -34,12 +35,13 @@ export function PnlBarChart<T extends object>({
   data,
   xKey,
   valueKey,
-  yFormatter = (v) => (v >= 0 ? `₹${Math.round(v / 1000)}k` : `−₹${Math.abs(Math.round(v / 1000))}k`),
-  tooltipFormatter = (v) => formatINR(v, { showSign: true }),
+  yFormatter,
+  tooltipFormatter,
   height = 200,
   barSize = 26,
   className,
 }: PnlBarChartProps<T>) {
+  const format = useFormat();
   return (
     <Card className={cn('p-5', className)}>
       <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
@@ -65,8 +67,8 @@ export function PnlBarChart<T extends object>({
               axisLine={false}
               tickLine={false}
               tick={{ fontSize: 11, fill: '#71717A' }}
-              tickFormatter={yFormatter}
-              width={48}
+              tickFormatter={yFormatter ?? format.compact}
+              width={60}
             />
             <ReferenceLine y={0} stroke="#E4E4E7" />
             <Tooltip
@@ -77,7 +79,7 @@ export function PnlBarChart<T extends object>({
                 borderRadius: '8px',
                 fontSize: '12px',
               }}
-              formatter={(value: number) => [tooltipFormatter(value), 'Result']}
+              formatter={(value: number) => [(tooltipFormatter ?? format.signedMoney)(value), 'Result']}
             />
             <Bar dataKey={valueKey} maxBarSize={barSize} radius={[3, 3, 3, 3]}>
               {data.map((entry, idx) => {

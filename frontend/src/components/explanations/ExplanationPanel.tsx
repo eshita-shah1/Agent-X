@@ -1,7 +1,7 @@
 import { Bot, Database, ListChecks, Sparkles } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { errorText } from '@/components/auth/SignInForm';
+import { errorText } from '@/lib/api';
 import { useGenerateExplanation, useNarratorStatus } from '@/hooks/useJournalQueries';
 import type { Explanation, ExplanationSubject, Narrative } from '@/types/journal';
 

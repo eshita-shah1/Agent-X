@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { AlertTriangle, LogOut, Sparkles } from 'lucide-react';
+import { AlertTriangle, Sparkles } from 'lucide-react';
 import { PageHeader } from '@/components/layout/PageHeader';
 import { PageFooter } from '@/components/layout/PageFooter';
 import { Card } from '@/components/ui/card';
@@ -9,10 +9,11 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { KpiCard } from '@/components/shared/KpiCard';
 import { QueryStateWrapper } from '@/components/shared/QueryStateWrapper';
-import { SignInForm, errorText, useSessionToken } from '@/components/auth/SignInForm';
+import { useSession } from '@/hooks/useSession';
 import { DeterministicSections, ExplanationPanel, NarrativeBlock } from '@/components/explanations/ExplanationPanel';
 import { useAnalytics, useAnalyticsNarrative, useDailySummary } from '@/hooks/useJournalQueries';
-import { ApiError } from '@/lib/api';
+import { errorText } from '@/lib/api';
+import { nowMs } from '@/lib/clock';
 
 // Daily trading summary and journal analytics from the backend (Phase 6). Every figure is the backend's: realized P&L
 // comes from the daily_pnl service, counts from the stored records. Money values are exact decimal strings shown as
@@ -21,7 +22,7 @@ import { ApiError } from '@/lib/api';
 type Facts = Record<string, any>; // the backend's facts payload (schemas_journal.py)
 
 function todayIst(offsetDays = 0): string {
-  const d = new Date(Date.now() + offsetDays * 86_400_000);
+  const d = new Date(nowMs() + offsetDays * 86_400_000);
   return d.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
 }
 
@@ -206,33 +207,17 @@ function Analytics({ token }: { token: string }) {
 }
 
 export function InsightsPage() {
-  const [token, setToken] = useSessionToken();
+  const { token } = useSession();
   const [params, setParams] = useSearchParams();
   const date = params.get('date') ?? todayIst();
-  const probe = useDailySummary(token, date);
-  const unauthorized = probe.error instanceof ApiError && probe.error.status === 401;
 
   return (
     <div className="space-y-4">
       <PageHeader
         title="Daily Insights"
         subtitle="What happened, from your stored trading records. Explanations never place or change orders."
-        actions={
-          token && !unauthorized ? (
-            <Button variant="ghost" size="sm" onClick={() => setToken(null)}>
-              <LogOut className="h-3.5 w-3.5" />
-              Sign out
-            </Button>
-          ) : undefined
-        }
       />
-      {(!token || unauthorized) && (
-        <Card className="p-5">
-          <h2 className="text-[15px] font-semibold text-[#18181B]">Sign in to see your insights</h2>
-          <SignInForm onToken={setToken} idPrefix="insights" />
-        </Card>
-      )}
-      {token && !unauthorized && (
+      {token && (
         <>
           <Card className="space-y-4 p-5">
             <div className="flex flex-wrap items-end justify-between gap-3">

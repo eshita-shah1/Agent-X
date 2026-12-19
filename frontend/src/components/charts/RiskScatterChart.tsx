@@ -1,7 +1,6 @@
 import {
   CartesianGrid,
   ComposedChart,
-  Line,
   ResponsiveContainer,
   Scatter,
   Tooltip,
@@ -9,21 +8,17 @@ import {
   YAxis,
 } from 'recharts';
 import { Card } from '@/components/ui/card';
-import { formatINR } from '@/lib/utils';
-import type { RiskScatterPoint } from '@/types/trading';
+import { TONE_CLASS, num, tone, useFormat } from '@/hooks/useFormat';
+import type { Trade } from '@/types/api';
 
-interface RiskScatterChartProps {
-  trades: RiskScatterPoint[];
-}
-
-const TREND_POINTS = [
-  { riskPct: 0.1, trendReward: 0.65 },
-  { riskPct: 2.85, trendReward: 4.35 },
-];
-
-export function RiskScatterChart({ trades }: RiskScatterChartProps) {
-  const wins = trades.filter((t) => t.outcome === 'win');
-  const losses = trades.filter((t) => t.outcome === 'loss');
+/** Planned risk against realized result, for the closed trades whose risk decision is on record. */
+export function RiskScatterChart({ trades }: { trades: Trade[] }) {
+  const format = useFormat();
+  const points = trades
+    .map((t) => ({ trade: t, risk: num(t.risk_pct), result: num(t.r_multiple) }))
+    .filter((p) => p.risk !== null && p.result !== null);
+  const wins = points.filter((p) => p.trade.outcome === 'WIN');
+  const losses = points.filter((p) => p.trade.outcome === 'LOSS');
 
   return (
     <Card className="p-5">
@@ -33,7 +28,7 @@ export function RiskScatterChart({ trades }: RiskScatterChartProps) {
             Risk vs Reward Scatter Plot
           </h3>
           <p className="mt-0.5 text-[11.5px] text-[#71717A]">
-            Risk and realised reward for each closed trade
+            Planned risk and realised result of each closed trade
           </p>
         </div>
 
@@ -49,7 +44,7 @@ export function RiskScatterChart({ trades }: RiskScatterChartProps) {
         </div>
       </div>
 
-      <p className="mb-1 text-[10.5px] text-[#71717A]">Reward per Trade (%)</p>
+      <p className="mb-1 text-[10.5px] text-[#71717A]">Result (multiple of the planned risk)</p>
 
       <div className="h-[225px] w-full">
         <ResponsiveContainer width="100%" height="100%">
@@ -57,15 +52,13 @@ export function RiskScatterChart({ trades }: RiskScatterChartProps) {
             <CartesianGrid stroke="#F4F4F5" />
             <XAxis
               type="number"
-              dataKey="riskPct"
-              domain={[0, 3.0]}
-              ticks={[0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0]}
-              tickFormatter={(v: number) => `${v.toFixed(1)}%`}
+              dataKey="risk"
+              tickFormatter={(v: number) => `${v.toFixed(2)}%`}
               axisLine={{ stroke: '#E4E4E7' }}
               tickLine={false}
               tick={{ fontSize: 10.5, fill: '#71717A' }}
               label={{
-                value: 'Risk per Trade (%)',
+                value: 'Risk per trade (% of equity)',
                 position: 'bottom',
                 offset: 0,
                 style: { fontSize: 10.5, fill: '#71717A' },
@@ -73,10 +66,8 @@ export function RiskScatterChart({ trades }: RiskScatterChartProps) {
             />
             <YAxis
               type="number"
-              dataKey="rewardPct"
-              domain={[0, 6.0]}
-              ticks={[0, 1, 2, 3, 4, 5, 6]}
-              tickFormatter={(v: number) => `${v.toFixed(1)}%`}
+              dataKey="result"
+              tickFormatter={(v: number) => `${v}R`}
               axisLine={false}
               tickLine={false}
               tick={{ fontSize: 10.5, fill: '#71717A' }}
@@ -85,38 +76,22 @@ export function RiskScatterChart({ trades }: RiskScatterChartProps) {
               cursor={{ strokeDasharray: '3 3', stroke: '#CBD5E1' }}
               content={({ active, payload }) => {
                 if (!active || !payload || payload.length === 0) return null;
-                const pt = payload[0]?.payload as RiskScatterPoint | undefined;
-                if (!pt || !pt.id) return null;
+                const trade = (payload[0]?.payload as { trade?: Trade } | undefined)?.trade;
+                if (!trade) return null;
                 return (
                   <div className="rounded-lg border border-[#E4E4E7] bg-white px-3 py-2 text-xs shadow-md">
                     <p className="font-semibold text-[#18181B]">
-                      {pt.id} · {pt.instrument}
+                      {trade.symbol} · trade {trade.id}
                     </p>
                     <p className="mt-1 text-[#71717A]">
-                      Risk: <span className="font-medium text-[#18181B]">{pt.riskPct.toFixed(2)}%</span> · Reward:{' '}
-                      <span className="font-medium text-[#18181B]">{pt.rewardPct.toFixed(2)}%</span>
+                      Risk {format.percent(trade.risk_pct)} · Result {format.ratio(trade.r_multiple)}R
                     </p>
-                    <p
-                      className={
-                        pt.pnl >= 0 ? 'mt-0.5 font-medium text-[#16A34A]' : 'mt-0.5 font-medium text-[#DC2626]'
-                      }
-                    >
-                      P&amp;L: {formatINR(pt.pnl, { showSign: true })}
+                    <p className={`mt-0.5 font-medium ${TONE_CLASS[tone(trade.net_pnl)]}`}>
+                      P&amp;L: {format.signedMoney(trade.net_pnl)}
                     </p>
                   </div>
                 );
               }}
-            />
-            <Line
-              data={TREND_POINTS}
-              type="linear"
-              dataKey="trendReward"
-              stroke="#64748B"
-              strokeWidth={1.3}
-              strokeDasharray="4 4"
-              dot={false}
-              activeDot={false}
-              isAnimationActive={false}
             />
             <Scatter name="Winning Trade" data={wins} fill="#16A34A" />
             <Scatter name="Losing Trade" data={losses} fill="#DC2626" />

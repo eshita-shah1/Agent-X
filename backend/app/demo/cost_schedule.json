@@ -1,0 +1,27 @@
+{
+  "schedule_version": "OWNER-2026-11-12.1",
+  "currency": "INR",
+  "description": "Owner-approved paper-trading cost schedule for NSE equity delivery (approval OWNER-D15-2026-11-12-PAPER-SIM). Statutory and exchange rates as published at actuals on zerodha.com/charges, read 2026-11-12 (NSE circular NSE/FA/73061 could not be retrieved; re-verify the transaction charge against it). Brokerage 0 for delivery (discount-broker assumption, owner choice). Rounding to 0.01 INR per fill, half-up, is an assumption. Slippage 5 bps is an owner-approved assumption.",
+  "rounding": [
+    {"charge_type": "BROKERAGE",  "stage": "FILL", "quantum": "0.01", "mode": "HALF_UP"},
+    {"charge_type": "STT",        "stage": "FILL", "quantum": "0.01", "mode": "HALF_UP"},
+    {"charge_type": "TXN_CHARGE", "stage": "FILL", "quantum": "0.01", "mode": "HALF_UP"},
+    {"charge_type": "SEBI_FEE",   "stage": "FILL", "quantum": "0.01", "mode": "HALF_UP"},
+    {"charge_type": "IPFT",       "stage": "FILL", "quantum": "0.01", "mode": "HALF_UP"},
+    {"charge_type": "STAMP_DUTY", "stage": "FILL", "quantum": "0.01", "mode": "HALF_UP"},
+    {"charge_type": "DP_CHARGE",  "stage": "FILL", "quantum": "0.01", "mode": "HALF_UP"},
+    {"charge_type": "GST",        "stage": "FILL", "quantum": "0.01", "mode": "HALF_UP"}
+  ],
+  "rates": [
+    {"rate_id": "BRK-DEL-1", "product": "DELIVERY", "charge_type": "BROKERAGE", "side": "BOTH", "basis": "FLAT_PER_ORDER", "value": "0", "effective_from": "2026-11-12", "effective_to": null, "source": "owner choice: zero-brokerage delivery (zerodha.com/charges: 'Zero Brokerage' for equity delivery, read 2026-11-12)"},
+    {"rate_id": "STT-DEL-BUY-1", "product": "DELIVERY", "charge_type": "STT", "side": "BUY", "basis": "TURNOVER_BPS", "value": "10", "effective_from": "2026-11-12", "effective_to": null, "source": "STT 0.1% on buy (zerodha.com/charges 'STT/CTT 0.1% on buy & sell', read 2026-11-12)"},
+    {"rate_id": "STT-DEL-SELL-1", "product": "DELIVERY", "charge_type": "STT", "side": "SELL", "basis": "TURNOVER_BPS", "value": "10", "effective_from": "2026-11-12", "effective_to": null, "source": "STT 0.1% on sell (zerodha.com/charges, read 2026-11-12)"},
+    {"rate_id": "TXN-DEL-1", "product": "DELIVERY", "charge_type": "TXN_CHARGE", "side": "BOTH", "basis": "TURNOVER_BPS", "value": "0.307", "effective_from": "2026-11-12", "effective_to": null, "source": "NSE transaction charge 0.00307% (zerodha.com/charges 'NSE: 0.00307%', read 2026-11-12); NSE/FA/73061 not retrieved"},
+    {"rate_id": "SEBI-DEL-1", "product": "DELIVERY", "charge_type": "SEBI_FEE", "side": "BOTH", "basis": "TURNOVER_BPS", "value": "0.01", "effective_from": "2026-11-12", "effective_to": null, "source": "SEBI fee Rs 10 per crore = 0.01 bps (zerodha.com/charges, read 2026-11-12)"},
+    {"rate_id": "IPFT-DEL-1", "product": "DELIVERY", "charge_type": "IPFT", "side": "BOTH", "basis": "TURNOVER_BPS", "value": "0.00001", "effective_from": "2026-11-12", "effective_to": null, "source": "NSE IPFT Rs 0.01 per crore as published on zerodha.com/charges (read 2026-11-12); figure looks unusual, re-verify with NSE"},
+    {"rate_id": "STAMP-DEL-1", "product": "DELIVERY", "charge_type": "STAMP_DUTY", "side": "BUY", "basis": "TURNOVER_BPS", "value": "1.5", "effective_from": "2026-11-12", "effective_to": null, "source": "stamp duty 0.015% on buy (zerodha.com/charges 'Rs 1500 / crore on buy side', read 2026-11-12)"},
+    {"rate_id": "DP-DEL-1", "product": "DELIVERY", "charge_type": "DP_CHARGE", "side": "SELL", "basis": "FLAT_PER_SCRIP_SELL_DAY", "value": "13", "effective_from": "2026-11-12", "effective_to": null, "source": "DP Rs 13 per scrip per sell day + GST (Rs 3.5 CDSL + Rs 9.5 broker; zerodha.com/charges total Rs 15.34 incl. GST, read 2026-11-12)"},
+    {"rate_id": "GST-DEL-1", "product": "DELIVERY", "charge_type": "GST", "side": "BOTH", "basis": "PCT_OF_CHARGES", "value": "18", "applies_to": ["BROKERAGE", "TXN_CHARGE", "SEBI_FEE", "IPFT", "DP_CHARGE"], "effective_from": "2026-11-12", "effective_to": null, "source": "GST 18% on brokerage + SEBI + transaction charges (and IPFT, DP) (zerodha.com/charges, read 2026-11-12)"},
+    {"rate_id": "SLIP-DEL-1", "product": "DELIVERY", "charge_type": "SLIPPAGE", "side": "BOTH", "basis": "PRICE_BPS", "value": "5", "effective_from": "2026-11-12", "effective_to": null, "source": "owner-approved assumption, OWNER-D15-2026-11-12-PAPER-SIM"}
+  ]
+}

@@ -140,7 +140,6 @@ All suites run on `agentx_test` or in-process fixtures; none touches development
 
 **Owner actions:**
 - approve Phase 8;
-- migrate the development database to `0014` (backup first);
 - run the restore-check provisioning script;
 - choose a hosting provider (DEPLOYMENT.md §1);
 - configure the GitHub `release` environment's reviewers;

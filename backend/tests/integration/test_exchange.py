@@ -13,7 +13,7 @@ from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from app.db.enums import OrderSide, OrderStatus, OrderType, PriceBasis, RiskOutcome
 from app.db.models import AuditEvent, CashLedgerEntry, Fill, Order, Position, RiskDecision, RiskState
-from app.exchange.service import OrderNotCancellable, OrderNotFound
+from app.exchange.service import OrderNotCancellable, OrderNotFound, lock_account
 from app.orders.service import IdempotencyConflict, InvalidOrder, OrderService, TradingContext
 from tests.integration.trading_support import (
     NOW,
@@ -840,3 +840,53 @@ def test_0005_backfills_accepted_at_for_existing_terminal_orders(env, engine):
         )).one()
     assert accepted == created == signal  # 0005 and 0006 backfills
     assert policy is None  # never filled: no policy is invented for it
+
+
+def test_concurrent_checks_book_one_fill_and_one_protective_exit(env, engine):
+    """The open app and the agent worker may ask at the same moment: each event is booked once."""
+    import threading
+
+    from sqlalchemy.orm import Session
+
+    def race(action, workers=6):
+        barrier, errors = threading.Barrier(workers), []
+
+        def worker():
+            with Session(engine) as s:
+                try:
+                    c = TradingContext.build(s, env["settings"], env["clock"])
+                    barrier.wait(timeout=30)
+                    action(s, c)
+                    s.commit()
+                except Exception as e:  # pragma: no cover - reported below
+                    errors.append(e)
+
+        threads = [threading.Thread(target=worker) for _ in range(workers)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=60)
+        assert not errors, errors
+        env["db"].expire_all()
+
+    user_id = env["account"].user_id
+
+    def process_fills(s, c):
+        c.exchange.process_open_orders(lock_account(s, user_id))
+
+    reference(env)
+    buy = go(env, intent(env["inst"], qty=10, stop_loss_price=D("95"))).order
+    bar(env, "100", "100")
+    race(process_fills)
+    assert count(env["db"], Fill) == 1 and env["db"].get(Order, buy.id).status is OrderStatus.FILLED
+    after_entry = cash(env)
+
+    bar(env, "96", "94")  # trades through the stop
+    race(lambda s, c: OrderService(c).run_protective_exits(user_id))
+    assert count(env["db"], Order) == 2
+    bar(env, "94", "94")
+    race(process_fills)
+    sell = env["db"].scalar(select(Fill).order_by(Fill.id.desc()))
+    assert count(env["db"], Fill) == 2 and sell.quantity == 10
+    assert env["db"].scalar(select(Position)).quantity == 0
+    assert cash(env) == after_entry + sell.price * 10 - sell.fee

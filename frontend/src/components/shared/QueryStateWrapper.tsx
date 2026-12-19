@@ -16,7 +16,7 @@ interface QueryStateWrapperProps {
 export function QueryStateWrapper({
   isLoading,
   isError,
-  errorMessage = 'Unable to load simulated market data.',
+  errorMessage = 'The backend did not return this data.',
   onRetry,
   isEmpty,
   emptyTitle = 'No data available',

@@ -1,0 +1,19 @@
+{
+  "session": "2026-12-18",
+  "warmup_candles": 47122,
+  "warmup_fingerprint": "cee2fa5f9fc03f3dde5e19381cea8ef4",
+  "replayed_candles": 750,
+  "replayed_fingerprint": "fee71065aeccef3d728249d23755177b",
+  "candles_per_share": {
+    "AXISBANK": 75,
+    "BHARTIARTL": 75,
+    "HDFCBANK": 75,
+    "ICICIBANK": 75,
+    "INFY": 75,
+    "ITC": 75,
+    "LT": 75,
+    "RELIANCE": 75,
+    "SBIN": 75,
+    "TCS": 75
+  }
+}
