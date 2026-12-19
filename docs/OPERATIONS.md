@@ -219,6 +219,4 @@ Details: [BACKUP_RESTORE.md](BACKUP_RESTORE.md), [MONITORING.md](MONITORING.md),
 Nothing above is scheduled automatically. Registering a scheduled backup or health probe is an owner decision (as for
 ingestion and the agent worker).
 
-**Pending owner action:** migrate the development database `agentx` from `0013` to `0014` (backup first,
-BACKUP_RESTORE.md §6). Until then this branch's code refuses authenticated requests against it, and `/health/ready`
-reports `unavailable`.
+**Development database:** `agentx` is at `0015` (migrated 2026-12-19 after a verified backup and a full restore check).

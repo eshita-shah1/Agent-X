@@ -7,7 +7,8 @@ risk size of its own. Approved mapping (decisions D2-D7):
   ENTER_LONG (only from the session's locked selection, only on the latest eligible bar, flat, nothing open)
       -> MARKET BUY. Stop: the strategy's absolute stop, or the signal bar's close minus its stop distance; target:
          the close plus its target distance (D3). Quantity: an upper bound (the user's max position quantity, else
-         the shares available cash covers at the reference price, in whole lots); risk resizes it (D4).
+         the shares available cash covers at the reference price, in whole lots); risk resizes it (D4). When the user
+         does not allow resizing, the agent asks the risk engine for the compliant size and proposes that instead.
   EXIT_LONG (strategy exit or the 15:15 square-off)
       -> an owed exit (D6), submitted as a MARKET SELL of the sellable quantity on each new eligible bar until the
          position is flat. It expires at the end of its session: no carry-over exit policy exists (D2).
@@ -19,7 +20,7 @@ client order id, so a repeated evaluation can never create a second order.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from decimal import ROUND_FLOOR, ROUND_HALF_EVEN, Decimal
 
@@ -227,6 +228,12 @@ class DecisionPipeline:
         explanation = {"stop_loss_price": str(stop), "take_profit_price": str(target) if target else None,
                        "proposed_quantity": quantity, "reference_price": str(check.quote.price),
                        "anchor_close": str(ab.close)}
+        if limits is not None and not limits.resize_allowed:
+            # 0 = no compliant size: the upper bound is submitted, so that the refusal is recorded with its reason
+            compliant = self.orders.compliant_quantity(self.agent.user_id, intent)
+            if compliant:
+                intent = replace(intent, quantity=compliant)
+                explanation["proposed_quantity"] = compliant
         try:
             result = self.orders.submit(self.agent.user_id, intent)
         except InvalidOrder as exc:

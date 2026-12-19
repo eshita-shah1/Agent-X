@@ -1,10 +1,14 @@
+import { DEMO } from '@/demo/mode';
+
 interface PageFooterProps {
   leftText?: string;
   rightText?: string;
 }
 
 export function PageFooter({
-  leftText = 'Sample market data · Simulated trades only. No real orders are placed.',
+  leftText = DEMO
+    ? 'Historical paper trading simulation · Past market data, simulated trades. No real orders are placed.'
+    : 'Delayed market data · Simulated trades only. No real orders are placed.',
   rightText = 'All times IST (UTC+5:30)',
 }: PageFooterProps) {
   return (

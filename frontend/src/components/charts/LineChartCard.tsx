@@ -32,7 +32,6 @@ interface LineChartCardProps<T extends object> {
   yDomain?: [number | 'auto' | 'dataMin', number | 'auto' | 'dataMax'];
   height?: number;
   showLegend?: boolean;
-  endLabels?: { dataKey: string; label: string; color?: string }[];
   className?: string;
 }
 
@@ -98,7 +97,7 @@ export function LineChartCard<T extends object>({
               tickLine={false}
               tick={{ fontSize: 11, fill: '#71717A' }}
               tickFormatter={yFormatter}
-              width={56}
+              width={78}
             />
             <Tooltip
               contentStyle={{

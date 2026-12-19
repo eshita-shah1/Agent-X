@@ -167,6 +167,8 @@ def test_nothing_starts_background_work_on_application_start_up():
     lifespan = main[main.index("async def lifespan") : main.index("app = FastAPI")]
     assert re.sub(r"\s+", " ", lifespan).strip().endswith("yield app.state.engine.dispose()")
     for path, text in app_sources().items():
+        if path.is_relative_to(APP / "demo"):
+            continue  # the replay launcher has a worker thread; the application never imports it (tests/demo checks that)
         assert not re.search(r"apscheduler|BackgroundScheduler|on_event\(|threading\.Thread|asyncio\.create_task|sched\.scheduler", text), path.name
 
 

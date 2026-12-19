@@ -1,5 +1,6 @@
 import { cn } from '@/lib/utils';
-import type { BacktestChartTab } from '@/types/trading';
+
+export type BacktestChartTab = 'equity' | 'comparison' | 'sharpe';
 
 const CHART_TABS: readonly { id: BacktestChartTab; label: string }[] = [
   { id: 'equity', label: 'Equity Curve' },

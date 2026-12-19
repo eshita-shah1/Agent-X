@@ -1,6 +1,9 @@
 # Normalise line endings across Windows, macOS and Linux (and Docker, which runs Linux).
 * text=auto eol=lf
 
+# Shell scripts must stay LF even on Windows checkouts, or bash refuses them.
+*.sh text eol=lf
+
 # Windows-only scripts keep CRLF.
 *.bat text eol=crlf
 *.cmd text eol=crlf

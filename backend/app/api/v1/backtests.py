@@ -17,12 +17,14 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.api.v1.deps import get_current_user, get_db, get_settings_dep
-from app.api.v1.schemas_backtest import BacktestCreate, BacktestRunOut, BacktestRunPage, ItemPage
+from app.api.v1.schemas_backtest import MAX_INSTRUMENTS, MAX_WARMUP_SESSIONS, BacktestCreate, BacktestRunOut, BacktestRunPage, InstrumentMetricsOut, ItemPage
 from app.backtest import DEFAULT_WARMUP_SESSIONS, DISCLOSURES, ENGINE_VERSION, FILL_MODEL, PRICE_BASIS, SIZING_MODEL, BacktestRefused, RefusalCode
 from app.backtest_runs.jobs import BacktestAlreadyRunning, create_run, execute_run, resolve_capital, today_ist, validate_submission
+from app.backtest_runs.metrics import instrument_metrics
 from app.backtest_runs.persistence import EQUITY_FIELDS, TRADE_FIELDS, row_out
 from app.backtest_runs.requests import build_request
 from app.core.config import Settings
+from app.db.enums import Timeframe
 from app.db.models import (
     BacktestEquityPoint,
     BacktestEvent,
@@ -107,6 +109,8 @@ def list_strategies(_: User = Depends(get_current_user)) -> dict[str, Any]:
         "engine": {
             "engine_version": ENGINE_VERSION, "fill_model": FILL_MODEL, "sizing_model": SIZING_MODEL, "price_basis": PRICE_BASIS,
             "default_warmup_sessions": DEFAULT_WARMUP_SESSIONS, "default_cost_basis": "GROSS_OF_COSTS",
+            "timeframe": Timeframe.M5.value, "max_warmup_sessions": MAX_WARMUP_SESSIONS, "max_period_days": MAX_PERIOD_DAYS,
+            "max_instruments": MAX_INSTRUMENTS,
         },
         "disclosures": list(DISCLOSURES),
     }
@@ -211,3 +215,13 @@ def get_events(
     _own_instrument(db, user, run_id, instrument_id)
     names = ("seq", "bar_start", "session_date", "event_type", "config_id", "detail")
     return _page(db, user, BacktestEvent, run_id, instrument_id, (BacktestEvent.seq,), names, limit, offset)
+
+
+@router.get("/{run_id}/instruments/{instrument_id}/metrics", response_model=InstrumentMetricsOut)
+def get_metrics(run_id: uuid.UUID, instrument_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Trade, return and buy-and-hold statistics computed from the stored result."""
+    run = _own_instrument(db, user, run_id, instrument_id)
+    out = instrument_metrics(db, user.id, run.id, instrument_id, run.capital)
+    if out is None:
+        raise HTTPException(status.HTTP_409_CONFLICT, f"The backtest has no result (status {run.status.value})")
+    return out

@@ -1,7 +1,14 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClientProvider } from '@tanstack/react-query';
 import { lazy, Suspense } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AppShell } from '@/components/layout/AppShell';
+import { DemoBar } from '@/demo/DemoBar';
+import { DemoSignIn } from '@/demo/DemoSignIn';
+import { DEMO } from '@/demo/mode';
+import { SimulationPage } from '@/demo/SimulationPage';
+import { useSession } from '@/hooks/useSession';
+import { queryClient } from '@/lib/queryClient';
+import { SignInPage } from '@/pages/SignInPage';
 
 // Each page is loaded when its route is first opened (Phase 8): the charting libraries of the trading, backtesting and
 // benchmark pages are no longer part of every page's initial download.
@@ -25,23 +32,18 @@ function PageFallback() {
   );
 }
 
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: {
-      retry: 1,
-      refetchOnWindowFocus: false,
-    },
-  },
-});
-
 export default function App() {
+  const session = useSession();
+  if (!session.token && DEMO) return <DemoSignIn />;
+  if (!session.token) return <SignInPage expired={session.expired} />;
   return (
     <QueryClientProvider client={queryClient}>
       <BrowserRouter>
-        <AppShell>
+        <AppShell banner={DEMO ? <DemoBar /> : undefined}>
           <Suspense fallback={<PageFallback />}>
           <Routes>
-            <Route path="/" element={<Navigate to="/dashboard" replace />} />
+            <Route path="/" element={<Navigate to={DEMO ? '/simulation' : '/dashboard'} replace />} />
+            {DEMO && <Route path="/simulation" element={<SimulationPage />} />}
             <Route path="/dashboard" element={<DashboardPage />} />
             <Route path="/trading" element={<TradingPage />} />
             <Route path="/portfolio" element={<PortfolioPage />} />

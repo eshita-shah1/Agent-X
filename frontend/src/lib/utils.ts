@@ -59,14 +59,20 @@ export function formatPercent(
   return `${abs}%`;
 }
 
-export function formatCompactLakhs(value: number): string {
+/** Short axis labels: lakh/crore in the Indian format, K/M otherwise. */
+export function formatCompact(value: number, numberFormat: 'Indian' | 'International' = 'Indian'): string {
+  const units: [number, string][] =
+    numberFormat === 'Indian'
+      ? [
+          [10_000_000, 'Cr'],
+          [100_000, 'L'],
+          [1_000, 'k'],
+        ]
+      : [
+          [1_000_000, 'M'],
+          [1_000, 'K'],
+        ];
   const abs = Math.abs(value);
-  const sign = value < 0 ? '−' : '';
-  if (abs >= 100000) {
-    return `${sign}₹${(abs / 100000).toFixed(1)}L`;
-  }
-  if (abs >= 1000) {
-    return `${sign}₹${(abs / 1000).toFixed(0)}k`;
-  }
-  return `${sign}₹${abs}`;
+  const [size, suffix] = units.find(([u]) => abs >= u) ?? [1, ''];
+  return `${value < 0 ? '−' : ''}₹${Number((abs / size).toFixed(2))}${suffix}`;
 }

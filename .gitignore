@@ -49,6 +49,8 @@ tmp/
 temp/
 *.tmp
 *.bak
+*.bak-*
+*.orig
 *.swp
 *~
 
@@ -80,10 +82,16 @@ Thumbs.db
 desktop.ini
 
 # ---- Claude Code local state ----------------------------------------------------------
-.claude/settings.local.json
+.claude/
 
 # ---- Frontend (frontend/.gitignore covers node_modules, dist and build info) -----------
 # `data/` above is for local market data; the frontend's source module of the same name is code.
 !/frontend/src/data/
 # The shared VS Code workspace for backend + frontend is versioned; personal ones stay ignored.
 !/Agent-X.code-workspace
+# The historical demo's price data comes from Yahoo Finance and must not be redistributed, so it is never committed (only
+# its manifest is). The demo's database, generated credentials and built UI live in data/demo, ignored by `data/` above.
+/backend/app/demo/dataset/*.csv.gz
+# Operator scripts are source, not database dumps.
+!/scripts/recovery/*.sql
+!/scripts/staging/*.sql

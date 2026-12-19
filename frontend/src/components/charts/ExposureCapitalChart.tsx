@@ -9,14 +9,18 @@ import {
   YAxis,
 } from 'recharts';
 import { Card } from '@/components/ui/card';
-import { formatINR } from '@/lib/utils';
-import type { ExposurePoint } from '@/types/trading';
+import { num, shortDate, useFormat } from '@/hooks/useFormat';
+import type { EquityPoint } from '@/types/api';
 
-interface ExposureCapitalChartProps {
-  data: ExposurePoint[];
-}
-
-export function ExposureCapitalChart({ data }: ExposureCapitalChartProps) {
+/** Closing exposure and cash of each session, from the backend's equity curve. */
+export function ExposureCapitalChart({ points }: { points: EquityPoint[] }) {
+  const format = useFormat();
+  const data = points.map((p) => ({
+    date: shortDate(p.session_date),
+    invested: num(p.positions_value),
+    cash: num(p.cash),
+    exposurePct: num(p.exposure_pct),
+  }));
   return (
     <Card className="p-5">
       <div className="mb-2 flex flex-wrap items-start justify-between gap-2">
@@ -31,7 +35,7 @@ export function ExposureCapitalChart({ data }: ExposureCapitalChartProps) {
           </span>
           <span className="inline-flex items-center gap-1.5">
             <span className="h-2.5 w-2.5 rounded-[2px] bg-[#E2E8F0]" />
-            Available capital (₹)
+            Cash (₹)
           </span>
           <span className="inline-flex items-center gap-1.5">
             <span className="h-2 w-2 rounded-full bg-[#16A34A]" />
@@ -54,9 +58,7 @@ export function ExposureCapitalChart({ data }: ExposureCapitalChartProps) {
             />
             <YAxis
               yAxisId="left"
-              domain={[0, 1000000]}
-              ticks={[0, 200000, 400000, 600000, 800000, 1000000]}
-              tickFormatter={(v: number) => v.toLocaleString('en-IN')}
+              tickFormatter={format.compact}
               axisLine={false}
               tickLine={false}
               tick={{ fontSize: 10.5, fill: '#71717A' }}
@@ -66,7 +68,6 @@ export function ExposureCapitalChart({ data }: ExposureCapitalChartProps) {
               yAxisId="right"
               orientation="right"
               domain={[0, 100]}
-              ticks={[0, 20, 40, 60, 80, 100]}
               tickFormatter={(v: number) => `${v}%`}
               axisLine={false}
               tickLine={false}
@@ -81,25 +82,25 @@ export function ExposureCapitalChart({ data }: ExposureCapitalChartProps) {
                 fontSize: '12px',
               }}
               formatter={(value: number, name: string) => {
-                if (name === 'Exposure (%)') return [`${value}%`, name];
-                return [formatINR(value), name];
+                if (name === 'Exposure (%)') return [format.percent(value), name];
+                return [format.money(value), name];
               }}
             />
             <Bar
               yAxisId="left"
-              dataKey="investedExposure"
+              dataKey="invested"
               name="Invested exposure (₹)"
               stackId="cap"
               fill="#94A3B8"
-              barSize={38}
+              maxBarSize={38}
             />
             <Bar
               yAxisId="left"
-              dataKey="availableCapital"
-              name="Available capital (₹)"
+              dataKey="cash"
+              name="Cash (₹)"
               stackId="cap"
               fill="#E2E8F0"
-              barSize={38}
+              maxBarSize={38}
               radius={[3, 3, 0, 0]}
             />
             <Line
@@ -109,7 +110,7 @@ export function ExposureCapitalChart({ data }: ExposureCapitalChartProps) {
               name="Exposure (%)"
               stroke="#16A34A"
               strokeWidth={2}
-              dot={{ r: 3.5, fill: '#16A34A', strokeWidth: 0 }}
+              dot={false}
             />
           </ComposedChart>
         </ResponsiveContainer>

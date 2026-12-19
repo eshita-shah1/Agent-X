@@ -6,3 +6,5 @@ tests
 .env
 .env.*
 *.dump
+# The demo and its bundled market data run from a clone only and are never shipped in an image.
+app/demo

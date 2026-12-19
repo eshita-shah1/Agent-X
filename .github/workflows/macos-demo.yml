@@ -1,0 +1,89 @@
+# The historical paper-trading demo on a real Mac (a GitHub-hosted Apple silicon runner): start-agentx-demo.sh from a
+# fresh checkout, as docs/DEMO.md tells a new user to run it. The launcher itself installs the dependencies, creates the
+# demo's private database and loads the bundled dataset; scripts/ci/check_demo.py then replays the whole session and
+# compares it with the known result. No secret, .env file or other database is used. Logs are kept only on failure and
+# never contain the dataset.
+#
+# In a private repository macOS minutes count tenfold against the plan, so this runs only when the demo can be affected.
+name: macOS demo
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/macos-demo.yml"
+      - ".gitattributes"
+      - "backend/**"
+      - "frontend/**"
+      - "scripts/ci/check_demo.py"
+      - "start-agentx-demo.sh"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-demo-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  demo:
+    name: Launcher, dataset, database and result on macOS
+    runs-on: macos-15
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: This is macOS, and the checkout is ready to run
+        run: |
+          test "$(uname -s)" = Darwin
+          sw_vers
+          uname -m
+          test -x start-agentx-demo.sh
+          /bin/bash --version | head -1
+          /bin/bash -n start-agentx-demo.sh
+          test ! -e .env && test ! -e .venv && test ! -e data && test ! -e frontend/node_modules
+
+      - name: Install the documented prerequisites
+        # git and Node.js are already on the runner; the launcher checks the Node.js version itself.
+        run: |
+          brew install python@3.14 postgresql@18
+          node --version
+
+      - name: Start the demo (installs dependencies, creates the database, loads the dataset)
+        run: |
+          nohup ./start-agentx-demo.sh --no-browser > "$RUNNER_TEMP/launcher.log" 2>&1 &
+          echo "DEMO_PID=$!" >> "$GITHUB_ENV"
+
+      - name: Replay the whole session and compare it with the known result
+        run: /opt/homebrew/bin/python3.14 scripts/ci/check_demo.py
+
+      - name: The demo used only its own database server
+        run: |
+          pg=/opt/homebrew/opt/postgresql@18/bin
+          "$pg/pg_ctl" -D data/demo/pgdata status
+          "$pg/pg_isready" -h 127.0.0.1 -p 5460
+          if "$pg/pg_isready" -h 127.0.0.1 -p 5432; then echo "another PostgreSQL server is running"; exit 1; fi
+          test -z "$(git status --porcelain)"
+
+      - name: Ctrl+C closes the demo and its database server
+        run: |
+          kill -INT "$DEMO_PID"
+          for _ in $(seq 60); do kill -0 "$DEMO_PID" 2>/dev/null || break; sleep 1; done
+          if kill -0 "$DEMO_PID" 2>/dev/null; then echo "the demo is still running"; exit 1; fi
+          if /opt/homebrew/opt/postgresql@18/bin/pg_isready -h 127.0.0.1 -p 5460; then echo "its database server is still running"; exit 1; fi
+
+      - name: A second launch skips the installation, and "stop" works
+        run: |
+          nohup ./start-agentx-demo.sh --no-browser > "$RUNNER_TEMP/second.log" 2>&1 &
+          pid=$!
+          for _ in $(seq 120); do curl -fsS http://127.0.0.1:8090/api/v1/demo/state && break; sleep 1; done
+          state="$(curl -fsS http://127.0.0.1:8090/api/v1/demo/state)"
+          [[ "$state" == *'"status":"READY"'* ]]
+          if grep -E 'Installing|Creating|First run' "$RUNNER_TEMP/second.log"; then exit 1; fi
+          kill -KILL "$pid"
+          ./start-agentx-demo.sh stop
+          if /opt/homebrew/opt/postgresql@18/bin/pg_isready -h 127.0.0.1 -p 5460; then echo "its database server is still running"; exit 1; fi
+
+      - name: Logs
+        if: failure()
+        run: tail -n 200 "$RUNNER_TEMP"/*.log data/demo/postgres.log data/demo/pg_tools.log 2>/dev/null || true

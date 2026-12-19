@@ -29,6 +29,7 @@ from app.explanations.facts import IST
 from app.explanations.render import GENERATOR_VERSION
 from app.explanations.service import ExplanationService, Preview, SubjectNotFound
 from app.llm.narrator import Narrator
+from app.preferences import narratives_allowed
 
 router = APIRouter(prefix="/explanations", tags=["explanations"])
 
@@ -127,7 +128,8 @@ def generate(body: GenerateRequest, response: Response, user: User = Depends(get
     if body.subject_type is ExplanationSubject.JOURNAL_INSIGHTS:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "use POST /api/v1/journal/analytics/narrative")
     try:
-        row, created = svc.generate(user.id, body.subject_type, body.subject_id, body.narrative)
+        row, created = svc.generate(user.id, body.subject_type, body.subject_id,
+                                   body.narrative and narratives_allowed(svc.db, user.id))
     except SubjectNotFound:
         svc.db.rollback()
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Record not found") from None

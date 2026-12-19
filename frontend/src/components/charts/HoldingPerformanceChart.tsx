@@ -10,18 +10,14 @@ import {
   YAxis,
 } from 'recharts';
 import { Card } from '@/components/ui/card';
-import { cn, formatINR } from '@/lib/utils';
-import type { PortfolioHolding } from '@/types/trading';
+import { cn } from '@/lib/utils';
+import { TONE_CLASS, num, tone, useFormat } from '@/hooks/useFormat';
+import type { Holding } from '@/types/api';
 
-interface HoldingPerformanceChartProps {
-  holdings: PortfolioHolding[];
-  numberFormat?: 'Indian' | 'International';
-}
-
-export function HoldingPerformanceChart({
-  holdings,
-  numberFormat = 'Indian',
-}: HoldingPerformanceChartProps) {
+/** Unrealised return of each holding that has a price. */
+export function HoldingPerformanceChart({ holdings }: { holdings: Holding[] }) {
+  const format = useFormat();
+  const rows = holdings.map((h) => ({ ...h, returnPct: num(h.unrealized_pct) }));
   return (
     <Card className="p-5">
       <div className="mb-3">
@@ -35,15 +31,13 @@ export function HoldingPerformanceChart({
         <div className="h-[220px] flex-1 min-w-0">
           <ResponsiveContainer width="100%" height="100%">
             <BarChart
-              data={holdings}
+              data={rows}
               layout="vertical"
               margin={{ top: 6, right: 10, left: 6, bottom: 4 }}
             >
               <CartesianGrid horizontal={false} stroke="#F4F4F5" />
               <XAxis
                 type="number"
-                domain={[-6, 10]}
-                ticks={[-4, 0, 4, 8]}
                 tickFormatter={(v: number) => (v > 0 ? `+${v}%` : `${v}%`)}
                 axisLine={false}
                 tickLine={false}
@@ -66,16 +60,13 @@ export function HoldingPerformanceChart({
                   borderRadius: '8px',
                   fontSize: '12px',
                 }}
-                formatter={(value: number) => [
-                  `${value >= 0 ? '+' : ''}${value.toFixed(1)}%`,
-                  'Return',
-                ]}
+                formatter={(value: number) => [format.signedPercent(value), 'Return']}
               />
-              <Bar dataKey="returnPercent" barSize={16} radius={[3, 3, 3, 3]}>
-                {holdings.map((item) => (
+              <Bar dataKey="returnPct" barSize={16} radius={[3, 3, 3, 3]}>
+                {rows.map((item) => (
                   <Cell
-                    key={item.symbol}
-                    fill={item.returnPercent >= 0 ? '#16A34A' : '#DC2626'}
+                    key={item.position_id}
+                    fill={(item.returnPct ?? 0) >= 0 ? '#16A34A' : '#DC2626'}
                   />
                 ))}
               </Bar>
@@ -83,27 +74,16 @@ export function HoldingPerformanceChart({
           </ResponsiveContainer>
         </div>
 
-        {/* Right-aligned return % and INR readout matching Figma screenshot */}
-        <div className="flex w-[76px] shrink-0 flex-col justify-between py-2.5 pb-7 text-right tabular-nums">
-          {holdings.map((item) => {
-            const pos = item.returnPercent >= 0;
-            return (
-              <div key={item.symbol} className="leading-tight">
-                <p
-                  className={cn(
-                    'text-[11.5px] font-semibold',
-                    pos ? 'text-[#16A34A]' : 'text-[#DC2626]'
-                  )}
-                >
-                  {pos ? '+' : '−'}
-                  {Math.abs(item.returnPercent).toFixed(1)}%
-                </p>
-                <p className="text-[10px] text-[#71717A]">
-                  {formatINR(item.unrealisedPnl, { showSign: true, numberFormat })}
-                </p>
-              </div>
-            );
-          })}
+        {/* Right-aligned return and P&L readout */}
+        <div className="flex w-[92px] shrink-0 flex-col justify-between py-2.5 pb-7 text-right tabular-nums">
+          {holdings.map((item) => (
+            <div key={item.position_id} className="leading-tight">
+              <p className={cn('text-[11.5px] font-semibold', TONE_CLASS[tone(item.unrealized_pnl)])}>
+                {format.signedPercent(item.unrealized_pct)}
+              </p>
+              <p className="text-[10px] text-[#71717A]">{format.signedMoney(item.unrealized_pnl)}</p>
+            </div>
+          ))}
         </div>
       </div>
     </Card>

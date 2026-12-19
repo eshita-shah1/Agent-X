@@ -1,14 +1,12 @@
 import { Cell, Pie, PieChart, ResponsiveContainer } from 'recharts';
 import { Card } from '@/components/ui/card';
-import { formatINR } from '@/lib/utils';
+import { num, useFormat } from '@/hooks/useFormat';
 
 interface DrawdownGaugeProps {
-  currentDrawdownPct: number; // e.g. -4.2
-  drawdownLimitPct: number; // e.g. -10.0
-  peakValue: number;
-  troughValue: number;
-  recoveryProgressPct: number;
-  numberFormat?: 'Indian' | 'International';
+  drawdownPct: string | null; // decline from the peak, positive
+  limitPct: string | null;
+  peakEquity: string | null;
+  equity: string | null;
 }
 
 const GAUGE_SEGMENTS = [
@@ -17,24 +15,24 @@ const GAUGE_SEGMENTS = [
   { name: 'Critical', value: 30, color: '#EF4444' },
 ];
 
-export function DrawdownGauge({
-  currentDrawdownPct,
-  drawdownLimitPct,
-  peakValue,
-  troughValue,
-  recoveryProgressPct,
-  numberFormat = 'Indian',
-}: DrawdownGaugeProps) {
-  const absCurrent = Math.abs(currentDrawdownPct);
-  const absLimit = Math.max(1, Math.abs(drawdownLimitPct));
-  const ratio = Math.min(1, absCurrent / absLimit);
-  // Needle rotates from -90 deg (left, 0%) to +90 deg (right, limit)
+export function DrawdownGauge({ drawdownPct, limitPct, peakEquity, equity }: DrawdownGaugeProps) {
+  const format = useFormat();
+  const limit = num(limitPct);
+  const used = num(drawdownPct);
+  // Needle position only: 0% on the left, the user's limit on the right.
+  const ratio = limit && used !== null ? Math.min(1, used / limit) : 0;
   const angleDeg = -90 + ratio * 180;
+  const rows: [string, string][] = [
+    ['Drawdown from the peak', format.percent(drawdownPct)],
+    ['Drawdown limit', format.percent(limitPct)],
+    ['Peak equity', format.money(peakEquity)],
+    ['Current equity', format.money(equity)],
+  ];
 
   return (
     <Card className="p-5">
       <div className="mb-3">
-        <h3 className="text-[15px] font-semibold text-[#18181B]">Maximum Drawdown</h3>
+        <h3 className="text-[15px] font-semibold text-[#18181B]">Drawdown</h3>
       </div>
 
       <div className="grid grid-cols-1 items-center gap-6 sm:grid-cols-2">
@@ -80,7 +78,7 @@ export function DrawdownGauge({
                       : 'text-[22px] font-semibold tabular-nums text-[#16A34A]'
                 }
               >
-                {currentDrawdownPct.toFixed(2)}%
+                {format.percent(drawdownPct)}
               </p>
               <p className="text-[11px] text-[#71717A]">Current Drawdown</p>
             </div>
@@ -88,49 +86,17 @@ export function DrawdownGauge({
 
           <div className="mt-1 flex w-[184px] justify-between text-[11px] text-[#71717A] tabular-nums">
             <span>0%</span>
-            <span>{drawdownLimitPct.toFixed(0)}%</span>
+            <span>{format.percent(limitPct)}</span>
           </div>
         </div>
 
-        {/* Right Metrics & Recovery Bar */}
         <div className="space-y-2.5 text-[12.5px]">
-          <div className="flex items-center justify-between">
-            <span className="text-[#71717A]">Max Drawdown (Current)</span>
-            <span className="font-semibold text-[#18181B] tabular-nums">
-              {currentDrawdownPct.toFixed(2)}%
-            </span>
-          </div>
-          <div className="flex items-center justify-between">
-            <span className="text-[#71717A]">Drawdown Limit</span>
-            <span className="font-semibold text-[#18181B] tabular-nums">
-              {drawdownLimitPct.toFixed(2)}%
-            </span>
-          </div>
-          <div className="flex items-center justify-between">
-            <span className="text-[#71717A]">Peak Portfolio Value</span>
-            <span className="font-semibold text-[#18181B] tabular-nums">
-              {formatINR(peakValue, { numberFormat })}
-            </span>
-          </div>
-          <div className="flex items-center justify-between">
-            <span className="text-[#71717A]">Trough Value</span>
-            <span className="font-semibold text-[#18181B] tabular-nums">
-              {formatINR(troughValue, { numberFormat })}
-            </span>
-          </div>
-          <div className="flex items-center justify-between">
-            <span className="text-[#71717A]">Recovery Progress</span>
-            <span className="font-semibold text-[#18181B] tabular-nums">
-              {recoveryProgressPct.toFixed(1)}%
-            </span>
-          </div>
-
-          <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#E4E4E7]">
-            <div
-              className="h-full rounded-full bg-[#16A34A] transition-all"
-              style={{ width: `${Math.min(100, Math.max(0, recoveryProgressPct))}%` }}
-            />
-          </div>
+          {rows.map(([name, value]) => (
+            <div key={name} className="flex items-center justify-between">
+              <span className="text-[#71717A]">{name}</span>
+              <span className="font-semibold text-[#18181B] tabular-nums">{value}</span>
+            </div>
+          ))}
         </div>
       </div>
     </Card>

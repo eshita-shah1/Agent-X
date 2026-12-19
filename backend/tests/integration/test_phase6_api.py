@@ -155,6 +155,22 @@ def test_reflection_assist_suggests_but_never_saves(traded):
         assert r.json()["draft"]["status"] == "DISABLED" and r.json()["questions"]
 
 
+def test_the_user_can_switch_ai_narratives_off(traded):
+    w = traded
+    fake = FakeProvider()
+    with client_for(w.settings, w.clock, fake) as api:
+        prefs = api.get("/api/v1/settings", headers=h(w)).json()
+        assert api.put("/api/v1/settings", json={**prefs, "ai_narratives": False}, headers=h(w)).status_code == 200
+        synced(api, w)
+        entry = api.get("/api/v1/journal", params={"source_event": "TRADE_CLOSED"}, headers=h(w)).json()["items"][0]
+        order = str(orders(w)[0].id)
+        r = api.post("/api/v1/explanations/generate", json={"subject_type": "ORDER", "subject_id": order}, headers=h(w))
+        assert r.json()["narrative"]["status"] == "NOT_REQUESTED" and r.json()["deterministic"]["text"]
+        assert api.post(f"/api/v1/journal/{entry['id']}/reflection/assist", headers=h(w)).json()["draft"]["status"] == "DISABLED"
+        assert api.post("/api/v1/journal/analytics/narrative", json={}, headers=h(w)).json()["narrative"]["status"] == "NOT_REQUESTED"
+        assert fake.calls == 0
+
+
 def test_users_never_see_or_link_each_others_records(api, traded):
     w = traded
     synced(api, w)

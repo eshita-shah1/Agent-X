@@ -10,14 +10,22 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { AgentControlPanel } from '@/components/agent/AgentControlPanel';
-import { CandlestickChart } from '@/components/charts/CandlestickChart';
+import { LiveMarketChart } from '@/components/charts/LiveMarketChart';
 import { TradeHistoryTable } from '@/components/dashboard/TradeHistoryTable';
 import { TradeDetailModal } from '@/components/dashboard/TradeDetailModal';
-import type { AgentTrade } from '@/types/trading';
+import { KpiCard } from '@/components/shared/KpiCard';
+import { tone, useFormat } from '@/hooks/useFormat';
+import { usePerformance, usePortfolio, useRisk } from '@/hooks/useTrading';
+import type { Trade } from '@/types/api';
 
 export function DashboardPage() {
   const [helpOpen, setHelpOpen] = useState(false);
-  const [selectedTrade, setSelectedTrade] = useState<AgentTrade | null>(null);
+  const [selectedTrade, setSelectedTrade] = useState<Trade | null>(null);
+
+  const format = useFormat();
+  const portfolio = usePortfolio().data;
+  const performance = usePerformance().data;
+  const risk = useRisk().data;
 
   return (
     <div className="space-y-4">
@@ -37,13 +45,24 @@ export function DashboardPage() {
         }
       />
 
-      {/* Real agent state and controls (Phase 5 backend); never mock data */}
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        <KpiCard label="Equity" value={format.money(portfolio?.equity)}
+                 subtext={`Available cash ${format.money(portfolio?.available_cash)}`} />
+        <KpiCard label="Total P&L" value={format.signedMoney(portfolio?.total_pnl)} tone={tone(portfolio?.total_pnl)}
+                 subtext={`${format.signedPercent(portfolio?.total_return_pct)} on starting capital`} />
+        <KpiCard label="Win rate" value={format.percent(performance?.win_rate_pct)}
+                 subtext={performance && `${performance.closed_trades} closed trades`} />
+        <KpiCard label="Current drawdown" value={format.percent(risk?.drawdown_pct)}
+                 subtext={`Exposure ${format.percent(risk?.exposure_pct)}`} />
+      </div>
+
+      {/* Agent state and controls (Phase 5 backend) */}
       <AgentControlPanel />
 
-      {/* Main Lightweight Candlestick + Volume Chart (mock data, see docs/FRONTEND.md) */}
-      <CandlestickChart height={355} />
+      {/* Delayed live market data from the backend archive (Yahoo Finance), with the agent's signals and fills */}
+      <LiveMarketChart height={380} />
 
-      {/* Trade history table: mock demo data, not agent records */}
+      {/* Round trips from the account's own fills */}
       <TradeHistoryTable onSelectTrade={setSelectedTrade} />
 
       <PageFooter />
@@ -79,8 +98,10 @@ export function DashboardPage() {
               the agent. It never liquidates positions, and releasing it does not restart the agent.
             </p>
             <p>
-              <strong className="text-[#18181B]">Chart and trade history:</strong> demo data generated in the browser,
-              not market data or agent records.
+              <strong className="text-[#18181B]">Live chart:</strong> delayed Yahoo Finance 5-minute bars from the
+              archive (refreshed every 5 minutes; unverified provider prices), with the agent's signals and simulated
+              fills marked on them. <strong className="text-[#18181B]">Trade history:</strong> the
+              round trips booked by the backend for your account, from the agent and from manual orders.
             </p>
           </div>
         </DialogContent>

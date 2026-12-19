@@ -38,7 +38,7 @@ from app.db.models.trading import (
     RiskSettings,
     RiskState,
 )
-from app.db.models.user import AuditEvent, User, VirtualAccount
+from app.db.models.user import AuditEvent, User, UserSettings, VirtualAccount
 
 __all__ = [
     "AgentConfigVersion",
@@ -83,5 +83,6 @@ __all__ = [
     "RiskState",
     "TradeExplanation",
     "User",
+    "UserSettings",
     "VirtualAccount",
 ]

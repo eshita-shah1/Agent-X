@@ -1,6 +1,8 @@
 // Shapes of the Phase 5 agent API (backend/app/api/v1/schemas_agent.py). Every value shown in the agent panel comes
 // from these responses; nothing here is mock data.
 
+import type { Candidate } from '@/types/api';
+
 export type AgentStatus = 'STOPPED' | 'RUNNING' | 'PAUSED' | 'ERROR';
 export type AgentMode = 'EXECUTION' | 'SIGNALS_ONLY';
 export type AgentAction = 'start' | 'pause' | 'resume' | 'stop';
@@ -9,7 +11,7 @@ export interface AgentConfig {
   version: number;
   selection_mode: string;
   instrument_ids: number[];
-  candidates: { config_id: string; strategy_id: string; priority: number | null }[];
+  candidates: Candidate[];
   warmup_sessions: number;
   effective_from_session: string;
 }
@@ -43,6 +45,23 @@ export interface AgentStatusResponse {
   last_cycle_id: number | null;
   consecutive_failures: number;
   unresolved_protective_exits: number;
+}
+
+export interface AgentEvent {
+  id: number;
+  instrument_id: number | null;
+  event_type: string;
+  actor: string;
+  from_status: string | null;
+  to_status: string | null;
+  occurred_at: string;
+}
+
+export interface AgentConfigRequest {
+  instrument_ids: number[];
+  mode: string;
+  candidates: Candidate[];
+  warmup_sessions: number;
 }
 
 export interface AgentDecision {

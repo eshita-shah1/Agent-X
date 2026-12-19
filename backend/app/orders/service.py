@@ -16,13 +16,14 @@ never write orders, fills, positions or ledger entries themselves.
 
 import logging
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from decimal import Decimal
 
 from sqlalchemy.orm import Session
 
 from app.core.clock import Clock
 from app.core.config import Settings
-from app.db.enums import EXECUTION_MODE_POLICY, OrderSide, OrderSource, OrderStatus, OrderType
+from app.db.enums import EXECUTION_MODE_POLICY, OrderSide, OrderSource, OrderStatus, OrderType, RiskOutcome
 from app.db.models import AuditEvent, Instrument, Order, ProtectiveExitRequirement, RiskDecision, VirtualAccount
 from app.db.scoping import owned_select
 from app.exchange.costs import CostModel, CostSchedule, CostScheduleError, load_cost_schedule
@@ -62,6 +63,27 @@ class SubmitResult:
     order: Order
     replayed: bool  # True when an identical earlier submission was returned
     decision: RiskDecision | None
+
+
+@dataclass(frozen=True)
+class OrderPreview:
+    """What submitting the order now would do. Nothing is stored."""
+
+    accepted: bool  # the Mock Exchange would accept it (it then rests until a later bar fills it)
+    outcome: RiskOutcome
+    requested_quantity: int
+    approved_quantity: int
+    max_quantity: int | None  # largest BUY size within every limit and the available cash
+    reference_price: Decimal | None  # latest execution-eligible close
+    estimated_price: Decimal | None  # after slippage; the actual fill uses a later bar
+    estimated_value: Decimal | None
+    estimated_charges: dict[str, Decimal]
+    estimated_total_charges: Decimal | None
+    required_cash: Decimal | None  # BUY: the reservation, with worst-case charges
+    available_cash: Decimal
+    risk_amount: Decimal | None
+    reasons: list[str]
+    checks: list[dict]
 
 
 @dataclass
@@ -139,27 +161,8 @@ class OrderService:
             if intent.signal_at > self.ctx.clock():
                 raise InvalidOrder("signal_at is in the future")
 
-        price_check = self.ctx.gate.check(intent.instrument_id)
-        snapshot = self.ctx.risk.snapshot(account, intent.instrument_id)
         limits = self.ctx.risk.limits(user_id)
-        proposal = TradeProposal(
-            side=intent.side,
-            order_type=intent.order_type,
-            quantity=intent.quantity,
-            reference_price=price_check.quote.price if price_check.ok and price_check.quote else None,
-            limit_price=intent.limit_price,
-            stop_loss_price=intent.stop_loss_price,
-            take_profit_price=intent.take_profit_price,
-            strategy_id=intent.strategy_id,
-            strategy_max_risk_pct=intent.strategy_max_risk_pct,
-            lot_size=instrument.lot_size if instrument else None,
-        )
-        price_detail = (
-            price_check.detail if price_check.ok else f"{price_check.rejection.value}: {price_check.detail}"
-        )
-        result = evaluate(
-            proposal, limits, snapshot, self.ctx.costs, price_check.ok, price_detail, self.ctx.cost_problem
-        )
+        price_check, snapshot, result = self._evaluate(account, instrument, intent, limits)
         decision_ref = price_check.quote.source_ref if price_check.quote else None
 
         if result.approved:
@@ -190,6 +193,73 @@ class OrderService:
             },
         )
         return SubmitResult(order, False, decision)
+
+    def _evaluate(self, account: VirtualAccount, instrument: Instrument | None, intent: OrderIntent, limits):
+        """(price check, account snapshot, risk result) of an intent, as of now."""
+        price_check = self.ctx.gate.check(intent.instrument_id)
+        snapshot = self.ctx.risk.snapshot(account, intent.instrument_id)
+        proposal = TradeProposal(
+            side=intent.side,
+            order_type=intent.order_type,
+            quantity=intent.quantity,
+            reference_price=price_check.quote.price if price_check.ok and price_check.quote else None,
+            limit_price=intent.limit_price,
+            stop_loss_price=intent.stop_loss_price,
+            take_profit_price=intent.take_profit_price,
+            strategy_id=intent.strategy_id,
+            strategy_max_risk_pct=intent.strategy_max_risk_pct,
+            lot_size=instrument.lot_size if instrument else None,
+        )
+        price_detail = (
+            price_check.detail if price_check.ok else f"{price_check.rejection.value}: {price_check.detail}"
+        )
+        result = evaluate(
+            proposal, limits, snapshot, self.ctx.costs, price_check.ok, price_detail, self.ctx.cost_problem
+        )
+        return price_check, snapshot, result
+
+    def compliant_quantity(self, user_id: uuid.UUID, intent: OrderIntent) -> int:
+        """The largest quantity up to the intent's that the risk engine would approve now; 0 when it would refuse the
+        entry. Advisory: `submit` evaluates the order again and its decision is the one that counts."""
+        account = lock_account(self.db, user_id)
+        limits = self.ctx.risk.limits(user_id)
+        if limits is not None:
+            limits = replace(limits, resize_allowed=True)
+        _, _, result = self._evaluate(account, self.db.get(Instrument, intent.instrument_id), intent, limits)
+        return result.approved_quantity
+
+    def preview(self, user_id: uuid.UUID, intent: OrderIntent) -> OrderPreview:
+        """Runs `submit` (same risk engine, same exchange validation) and rolls everything back."""
+        try:
+            available = self.ctx.portfolio.available_cash(lock_account(self.db, user_id))
+            r = self.submit(user_id, replace(intent, client_order_id=f"preview-{uuid.uuid4()}"))
+            order, decision = r.order, r.decision
+            assert decision is not None
+            accepted = order.status is OrderStatus.PENDING
+            caps = [c["cap"] for c in decision.checks if c["cap"] is not None]
+            quote = (decision.price_check.get("quote") or {}) if decision.price_check["ok"] else {}
+            price = decision.sizing_price
+            if price is not None and intent.side is OrderSide.SELL and self.ctx.costs is not None:
+                price = max(self.ctx.costs.slipped_price(OrderSide.SELL, price), intent.limit_price or Decimal(0))
+            value = charges = None
+            if price is not None and decision.approved_quantity and self.ctx.costs is not None:
+                value = price * decision.approved_quantity
+                charges = self.ctx.costs.fees(intent.side, value)
+            reasons = list(decision.reasons)
+            if not accepted and decision.outcome is not RiskOutcome.REJECTED:  # passed risk, refused by the exchange
+                reasons.append(order.reject_reason or order.status.value)
+            return OrderPreview(
+                accepted=accepted, outcome=decision.outcome, requested_quantity=intent.quantity,
+                approved_quantity=decision.approved_quantity if accepted else 0, max_quantity=min(caps) if caps else None,
+                reference_price=Decimal(quote["price"]) if quote else None, estimated_price=price, estimated_value=value,
+                estimated_charges={k.value: c.charged for k, c in charges.components.items()} if charges else {},
+                estimated_total_charges=charges.total if charges else None,
+                required_cash=order.reserved_cash if accepted and intent.side is OrderSide.BUY else None,
+                available_cash=available, risk_amount=decision.risk_amount, reasons=reasons, checks=list(decision.checks),
+            )
+        finally:
+            self.db.rollback()
+            log.info("order preview rolled back", extra={"fields": {"user_id": str(user_id)}})
 
     def run_protective_exits(self, user_id: uuid.UUID) -> list[SubmitResult]:
         """Submit MARKET SELL exits for positions whose eligible price has crossed their stop-loss

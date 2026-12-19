@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, LogOut, Plus, RefreshCw, Search } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Plus, RefreshCw, Search } from 'lucide-react';
 import { PageHeader } from '@/components/layout/PageHeader';
 import { PageFooter } from '@/components/layout/PageFooter';
 import { Card } from '@/components/ui/card';
@@ -9,7 +9,8 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { KpiCard } from '@/components/shared/KpiCard';
 import { QueryStateWrapper } from '@/components/shared/QueryStateWrapper';
-import { SignInForm, errorText, useSessionToken } from '@/components/auth/SignInForm';
+import { useSearchParams } from 'react-router-dom';
+import { useSession } from '@/hooks/useSession';
 import { EntryDetail, OUTCOME_VARIANT, ist } from '@/components/journal/EntryDetail';
 import { EntryForm, selectClass } from '@/components/journal/EntryForm';
 import {
@@ -22,7 +23,7 @@ import {
   useStrategies,
   useSyncJournal,
 } from '@/hooks/useJournalQueries';
-import { ApiError } from '@/lib/api';
+import { errorText } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import type { JournalFilters } from '@/types/journal';
 
@@ -43,9 +44,11 @@ const EMPTY: JournalFilters = {
 const OUTCOMES = ['WIN', 'LOSS', 'BREAKEVEN', 'OPEN', 'REJECTED', 'CANCELLED', 'UNKNOWN', 'NONE'];
 
 export function JournalPage() {
-  const [token, setToken] = useSessionToken();
-  const [draft, setDraft] = useState<JournalFilters>(EMPTY);
-  const [filters, setFilters] = useState<JournalFilters>(EMPTY);
+  const { token } = useSession();
+  const [params] = useSearchParams(); // ?instrument_id=… opens the journal of one instrument
+  const initial = { ...EMPTY, instrument_id: params.get('instrument_id') ?? '' };
+  const [draft, setDraft] = useState<JournalFilters>(initial);
+  const [filters, setFilters] = useState<JournalFilters>(initial);
   const [offset, setOffset] = useState(0);
   const [selected, setSelected] = useState<number | null>(null);
   const [creating, setCreating] = useState(false);
@@ -59,14 +62,13 @@ export function JournalPage() {
   const sync = useSyncJournal(token);
   const synced = useRef(false);
 
-  const unauthorized = [overview.error, search.error].some((e) => e instanceof ApiError && e.status === 401);
   useEffect(() => {
     // Bring automatic entries up to date once per visit (idempotent: repeats create nothing).
-    if (token && !unauthorized && !synced.current) {
+    if (token && !synced.current) {
       synced.current = true;
       sync.mutate(undefined);
     }
-  }, [token, unauthorized, sync]);
+  }, [token, sync]);
 
   const apply = (event?: React.FormEvent) => {
     event?.preventDefault();
@@ -84,7 +86,7 @@ export function JournalPage() {
         title="Trade Journal"
         subtitle="Your trading records, notes and reflections. Paper trading only."
         actions={
-          token && !unauthorized ? (
+          token ? (
             <>
               <Button variant="outline" onClick={() => sync.mutate(undefined)} disabled={sync.isPending}>
                 <RefreshCw className={cn('h-3.5 w-3.5', sync.isPending && 'animate-spin')} />
@@ -94,24 +96,12 @@ export function JournalPage() {
                 <Plus className="h-3.5 w-3.5" />
                 New note
               </Button>
-              <Button variant="ghost" size="sm" onClick={() => setToken(null)}>
-                <LogOut className="h-3.5 w-3.5" />
-                Sign out
-              </Button>
             </>
           ) : undefined
         }
       />
 
-      {(!token || unauthorized) && (
-        <Card className="p-5">
-          <h2 className="text-[15px] font-semibold text-[#18181B]">Sign in to your journal</h2>
-          <p className="mt-0.5 text-[11.5px] text-[#71717A]">Journal entries are private to your account.</p>
-          <SignInForm onToken={setToken} idPrefix="journal" />
-        </Card>
-      )}
-
-      {token && !unauthorized && (
+      {token && (
         <>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             <KpiCard label="Journal entries" value={overview.data ? String(overview.data.total) : '—'}

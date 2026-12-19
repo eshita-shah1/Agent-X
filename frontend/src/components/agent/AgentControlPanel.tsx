@@ -1,24 +1,19 @@
 import { useState } from 'react';
-import { Pause, Play, RotateCcw, Square, OctagonX, LogOut } from 'lucide-react';
+import { Pause, Play, RotateCcw, Square, Settings2 } from 'lucide-react';
 import { Card } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
-import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog';
-import { ApiError } from '@/lib/api';
-import { errorText, SignInForm, useSessionToken } from '@/components/auth/SignInForm';
+import { KillSwitchControl } from '@/components/risk/KillSwitchControl';
+import { AgentConfigDialog } from '@/components/agent/AgentConfigDialog';
+import { DEMO } from '@/demo/mode';
+import { errorText } from '@/lib/api';
+import { label as words } from '@/hooks/useFormat';
+import { useSession } from '@/hooks/useSession';
+import { useSymbols } from '@/hooks/useTrading';
 import {
   useAgentActionMutation,
   useAgentDecisionsQuery,
-  useAgentKillSwitchMutation,
+  useAgentEventsQuery,
   useAgentStatusQuery,
 } from '@/hooks/useAgentQueries';
 import type { AgentAction, AgentStatus, AgentStatusResponse } from '@/types/agent';
@@ -49,17 +44,16 @@ const ACTION_LABEL: Record<AgentAction, { label: string; icon: typeof Play }> = 
 
 function StatusView({ token, status }: { token: string; status: AgentStatusResponse }) {
   const action = useAgentActionMutation(token);
-  const kill = useAgentKillSwitchMutation(token);
   const decisions = useAgentDecisionsQuery(token, status.configured);
-  const [killOpen, setKillOpen] = useState(false);
-  const [reason, setReason] = useState('');
-  const failure = action.error ?? kill.error;
+  const events = useAgentEventsQuery(token, status.configured);
+  const symbolOf = useSymbols();
+  const config = status.pending_config ?? status.effective_config;
+  const failure = action.error;
 
   if (!status.configured || !status.status) {
     return (
       <p className="mt-3 text-[12.5px] text-[#52525B]">
-        No agent is configured for this account. Save a configuration with{' '}
-        <code className="rounded bg-[#F4F4F5] px-1">PUT /api/v1/agent/config</code> (see docs/PHASE5.md).
+        No agent is configured for this account. Use Configure to choose its instruments and strategies.
       </p>
     );
   }
@@ -82,20 +76,34 @@ function StatusView({ token, status }: { token: string; status: AgentStatusRespo
       <div className="flex flex-wrap gap-2">
         {actionsFor(status.status).map((a) => {
           const { label, icon: Icon } = ACTION_LABEL[a];
+          // start/resume are refused by the backend while the kill switch is engaged (decision D11)
+          const blocked = status.kill_switch_engaged && (a === 'start' || a === 'resume');
           return (
-            <Button key={a} variant={a === 'stop' ? 'outline' : 'default'} size="sm" disabled={action.isPending}
-                    onClick={() => action.mutate(a)}>
+            <Button key={a} variant={a === 'stop' ? 'outline' : 'default'} size="sm"
+                    disabled={action.isPending || blocked} onClick={() => action.mutate(a)}>
               <Icon className="h-3.5 w-3.5" />
               {label}
             </Button>
           );
         })}
-        <Button variant="dangerOutline" size="sm" onClick={() => setKillOpen(true)} disabled={status.kill_switch_engaged}>
-          <OctagonX className="h-3.5 w-3.5" />
-          Kill switch
-        </Button>
+        <KillSwitchControl engaged={status.kill_switch_engaged} agentConfigured />
       </div>
+      {status.kill_switch_engaged && (
+        <p className="text-[12px] text-[#B45309]">
+          The kill switch is engaged: release it first, then {status.status === 'STOPPED' ? 'start' : 'resume'} the agent.
+        </p>
+      )}
       {failure && <p className="text-[12px] text-[#DC2626]">{errorText(failure)}</p>}
+
+      {config && (
+        <p className="text-[12px] text-[#52525B]">
+          <span className="font-medium text-[#18181B]">Trades</span> {config.instrument_ids.map(symbolOf).join(', ')}{' '}
+          <span className="font-medium text-[#18181B]">with</span>{' '}
+          {config.candidates.map((c) => c.strategy_id).join(', ')} ({words(config.selection_mode)})
+          {status.pending_config && ` · takes effect from session ${config.effective_from_session}`}
+        </p>
+      )}
+      {status.status_reason && <p className="text-[12px] text-[#71717A]">Reason: {status.status_reason}</p>}
 
       {status.blockers.length > 0 && (
         <ul className="list-disc space-y-0.5 pl-5 text-[12px] text-[#B45309]">
@@ -132,7 +140,7 @@ function StatusView({ token, status }: { token: string; status: AgentStatusRespo
                 {decisions.data.map((d) => (
                   <tr key={d.id} className="border-t border-[#F4F4F5]">
                     <td className="py-1 pr-3 whitespace-nowrap">{time(d.bar_start)}</td>
-                    <td className="py-1 pr-3">{d.instrument_id}</td>
+                    <td className="py-1 pr-3">{symbolOf(d.instrument_id)}</td>
                     <td className="py-1 pr-3">{d.outcome}</td>
                     <td className="py-1 pr-3">{[d.strategy_id, d.reason].filter(Boolean).join(' · ') || '—'}</td>
                     <td className="py-1">{d.order_status ?? '—'}</td>
@@ -144,42 +152,31 @@ function StatusView({ token, status }: { token: string; status: AgentStatusRespo
         )}
       </div>
 
-      <Dialog open={killOpen} onOpenChange={setKillOpen}>
-        <DialogContent className="max-w-md">
-          <DialogHeader>
-            <DialogTitle>Engage the kill switch?</DialogTitle>
-            <DialogDescription className="pt-1 leading-relaxed">
-              Blocks every new entry, cancels all open orders and pauses the agent. Open positions are NOT sold: they
-              stay visible and keep their stop-loss/take-profit monitoring. Releasing the switch (Risk page /
-              POST /risk/kill-switch) does not restart the agent; resume it explicitly.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="space-y-1">
-            <Label htmlFor="kill-reason">Reason (recorded)</Label>
-            <Input id="kill-reason" value={reason} onChange={(e) => setReason(e.target.value)} />
-          </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setKillOpen(false)}>
-              Cancel
-            </Button>
-            <Button
-              variant="destructive"
-              disabled={!reason.trim() || kill.isPending}
-              onClick={() => kill.mutate(reason.trim(), { onSuccess: () => setKillOpen(false) })}
-            >
-              Engage kill switch
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <div>
+        <h3 className="text-[12.5px] font-semibold text-[#18181B]">Recent agent events</h3>
+        {events.isError && <p className="text-[12px] text-[#DC2626]">{errorText(events.error)}</p>}
+        {events.data?.length === 0 && <p className="text-[12px] text-[#71717A]">No events recorded yet.</p>}
+        <ul className="mt-1 divide-y divide-[#F4F4F5] text-[11.5px] text-[#18181B]">
+          {events.data?.map((e) => (
+            <li key={e.id} className="flex flex-wrap justify-between gap-2 py-1">
+              <span>
+                {words(e.event_type.replace(/^agent\./, ''))}
+                {e.instrument_id !== null && ` · ${symbolOf(e.instrument_id)}`}
+                {e.to_status && ` · ${e.from_status ?? ''} → ${e.to_status}`}
+              </span>
+              <span className="text-[#71717A]">{time(e.occurred_at)}</span>
+            </li>
+          ))}
+        </ul>
+      </div>
     </div>
   );
 }
 
 export function AgentControlPanel() {
-  const [token, setSession] = useSessionToken();
+  const { token } = useSession();
+  const [configOpen, setConfigOpen] = useState(false);
   const status = useAgentStatusQuery(token);
-  const unauthorized = status.error instanceof ApiError && status.error.status === 401;
 
   return (
     <Card className="p-5">
@@ -187,23 +184,23 @@ export function AgentControlPanel() {
         <div>
           <h2 className="text-[15px] font-semibold text-[#18181B]">Agent control</h2>
           <p className="mt-0.5 text-[11.5px] text-[#71717A]">
-            Live state from the Agent-X backend. Paper trading only.
+            {DEMO ? 'The agent in this historical simulation.' : 'Live state from the Agent-X backend.'} Paper trading only.
           </p>
         </div>
-        {token && (
-          <Button variant="ghost" size="sm" onClick={() => setSession(null)}>
-            <LogOut className="h-3.5 w-3.5" />
-            Sign out
+        {status.data && (
+          <Button variant="outline" size="sm" onClick={() => setConfigOpen(true)}>
+            <Settings2 className="h-3.5 w-3.5" />
+            Configure
           </Button>
         )}
       </div>
 
-      {(!token || unauthorized) && <SignInForm onToken={setSession} idPrefix="agent" />}
       {token && status.isLoading && <p className="mt-3 text-[12px] text-[#71717A]">Loading agent status…</p>}
-      {token && status.isError && !unauthorized && (
-        <p className="mt-3 text-[12px] text-[#DC2626]">Backend unavailable: {errorText(status.error)}</p>
+      {token && status.isError && (
+        <p className="mt-3 text-[12px] text-[#DC2626]">Agent status unavailable: {errorText(status.error)}</p>
       )}
       {token && status.data && <StatusView token={token} status={status.data} />}
+      {configOpen && <AgentConfigDialog onClose={() => setConfigOpen(false)} />}
     </Card>
   );
 }

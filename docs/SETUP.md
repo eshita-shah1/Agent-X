@@ -170,3 +170,7 @@ free, no key) or Claude (`pip install anthropic` and an `LLM_API_KEY`). Migratio
 - Backups and the isolated restore check: [BACKUP_RESTORE.md](BACKUP_RESTORE.md). Health probe:
   `python -m app.monitoring.cli health`.
 - Migration `0014` (logout and the login-lockout index) must be applied after `0013`.
+- Migration `0015` (saved user preferences) must be applied after `0014`.
+- The tests read `.env`. If it enables simulated execution, tests of the fail-closed defaults fail; run them with
+  `EXECUTION_MODE=disabled`, `EXECUTION_APPROVED_PROVIDERS=[]`, `EXECUTION_APPROVED_PRICE_BASES=[]`,
+  `EXECUTION_APPROVAL_REFERENCE=` and `EXCHANGE_COST_SCHEDULE_PATH=` set in the shell.

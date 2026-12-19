@@ -1,27 +1,27 @@
 import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from 'recharts';
 import { Card } from '@/components/ui/card';
-import { formatINR } from '@/lib/utils';
-import type { PortfolioHolding } from '@/types/trading';
+import { num, useFormat } from '@/hooks/useFormat';
+import type { Holding } from '@/types/api';
 
 const ALLOCATION_COLORS = ['#4A5C72', '#6E7E91', '#8E9CAD', '#B2BDC9', '#D5DCE3'];
 
 interface StockAllocationDonutProps {
-  holdings: PortfolioHolding[];
-  numberFormat?: 'Indian' | 'International';
+  holdings: Holding[];
+  positionsValue: string | null;
 }
 
-export function StockAllocationDonut({
-  holdings,
-  numberFormat = 'Indian',
-}: StockAllocationDonutProps) {
-  const totalHoldingsValue = holdings.reduce((acc, h) => acc + h.currentValue, 0);
+export function StockAllocationDonut({ holdings, positionsValue }: StockAllocationDonutProps) {
+  const format = useFormat();
+  const slices = holdings
+    .map((h) => ({ symbol: h.symbol, value: num(h.market_value) }))
+    .filter((h) => h.value !== null);
 
   return (
     <Card className="p-5">
       <div className="mb-3">
         <h3 className="text-[15px] font-semibold text-[#18181B]">Stock allocation</h3>
         <p className="mt-0.5 text-[11.5px] text-[#71717A]">
-          By current holding value · Cash excluded
+          Share of holdings value · Cash excluded
         </p>
       </div>
 
@@ -30,8 +30,8 @@ export function StockAllocationDonut({
           <ResponsiveContainer width="100%" height="100%">
             <PieChart>
               <Pie
-                data={holdings}
-                dataKey="currentValue"
+                data={slices}
+                dataKey="value"
                 nameKey="symbol"
                 cx="50%"
                 cy="50%"
@@ -42,7 +42,7 @@ export function StockAllocationDonut({
                 endAngle={-270}
                 stroke="none"
               >
-                {holdings.map((entry, idx) => (
+                {slices.map((entry, idx) => (
                   <Cell
                     key={entry.symbol}
                     fill={ALLOCATION_COLORS[idx % ALLOCATION_COLORS.length]}
@@ -57,7 +57,7 @@ export function StockAllocationDonut({
                   fontSize: '12px',
                 }}
                 formatter={(value: number, name: string) => [
-                  formatINR(value, { numberFormat }),
+                  format.money(value),
                   name,
                 ]}
               />
@@ -67,7 +67,7 @@ export function StockAllocationDonut({
           <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center">
             <span className="text-[10.5px] text-[#71717A]">Holdings value</span>
             <span className="mt-0.5 text-[15px] font-semibold text-[#18181B] tabular-nums">
-              {formatINR(totalHoldingsValue, { numberFormat })}
+              {format.money(positionsValue)}
             </span>
           </div>
         </div>
@@ -88,7 +88,7 @@ export function StockAllocationDonut({
                 <span className="font-medium text-[#18181B]">{item.symbol}</span>
               </div>
               <span className="font-medium text-[#71717A] tabular-nums">
-                {item.allocationPercent.toFixed(1)}%
+                {format.percent(item.allocation_pct)}
               </span>
             </div>
           ))}

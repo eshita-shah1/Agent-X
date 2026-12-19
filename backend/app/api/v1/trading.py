@@ -55,7 +55,7 @@ from app.exchange.portfolio import daily_pnl
 from app.exchange.readiness import execution_readiness
 from app.exchange.service import OrderNotCancellable, OrderNotFound, lock_account
 from app.exchange.types import OrderIntent
-from app.orders.service import IdempotencyConflict, InvalidOrder, OrderService, TradingContext
+from app.orders.service import IdempotencyConflict, InvalidOrder, OrderPreview, OrderService, TradingContext
 from app.risk.service import RiskSettingsInput, RiskStatus
 
 router = APIRouter(tags=["trading"])
@@ -87,14 +87,8 @@ def _order_detail(db: Session, user: User, order: Order) -> OrderDetailResponse:
 # ---- orders ----------------------------------------------------------------------------------
 
 
-@router.post("/orders", response_model=OrderSubmitResponse, status_code=status.HTTP_201_CREATED)
-def submit_order(
-    body: OrderCreateRequest,
-    response: Response,
-    user: User = Depends(get_current_user),
-    ctx: TradingContext = Depends(get_trading),
-) -> OrderSubmitResponse:
-    intent = OrderIntent(
+def _intent(body: OrderCreateRequest) -> OrderIntent:
+    return OrderIntent(
         client_order_id=body.client_order_id,
         instrument_id=body.instrument_id,
         side=body.side,
@@ -109,6 +103,16 @@ def submit_order(
         signal_at=body.signal_at,
         product=body.product,
     )
+
+
+@router.post("/orders", response_model=OrderSubmitResponse, status_code=status.HTTP_201_CREATED)
+def submit_order(
+    body: OrderCreateRequest,
+    response: Response,
+    user: User = Depends(get_current_user),
+    ctx: TradingContext = Depends(get_trading),
+) -> OrderSubmitResponse:
+    intent = _intent(body)
     try:
         result = OrderService(ctx).submit(user.id, intent)
     except IdempotencyConflict as e:
@@ -125,6 +129,16 @@ def submit_order(
         risk_decision=RiskDecisionResponse.model_validate(result.decision) if result.decision else None,
         replayed=result.replayed,
     )
+
+
+@router.post("/orders/preview", response_model=OrderPreview)
+def preview_order(body: OrderCreateRequest, user: User = Depends(get_current_user), ctx: TradingContext = Depends(get_trading)):
+    """What submitting this order now would do: risk decision, approved size, estimated charges and cash. Runs the real
+    submission path and rolls it back, so it never creates an order, reservation or risk decision."""
+    try:
+        return OrderService(ctx).preview(user.id, _intent(body))
+    except InvalidOrder as e:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(e)) from None
 
 
 @router.get("/orders", response_model=list[OrderResponse])

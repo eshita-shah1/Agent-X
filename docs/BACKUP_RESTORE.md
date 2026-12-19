@@ -87,17 +87,16 @@ access restricted to operators.
 | Backup first | the documented order is `backup` → `verify-backup` → migrate → compare; see the evidence files for 0011–0013 |
 | Single head | `alembic heads` must show one head; CI checks it |
 | Drift | `alembic check` (CI), and `test_migrations_round_trip_and_match_the_models`: 0001 → head → base → head with no model difference |
-| Data-preserving downgrades | 0003, 0009, 0012 and 0013 refuse to downgrade while their records exist. 0014 drops only a session column and an index |
+| Data-preserving downgrades | 0003, 0009, 0012 and 0013 refuse to downgrade while their records exist. 0014 drops only a session column and an index; 0015 drops saved preferences |
 | Readiness | `/health/ready` is 503 until the schema is at the code's head: new code is never served on an old schema |
 | No auto-migration | the API never migrates on start-up. `migrate` is a separate one-shot container |
 
-Upgrade path for the development database, an owner action (it is at `0013`; this code needs `0014`):
+Upgrade path used for the development database (done 2026-12-19, `0014` to `0015`):
 ```powershell
 cd backend
-..\.venv\Scripts\python.exe -m app.ops.cli backup --label pre-0014
+..\.venv\Scripts\python.exe -m app.ops.cli backup --label pre-0015
 ..\.venv\Scripts\python.exe -m app.ops.cli verify-backup ..\data\backups\<file>.dump
-..\.venv\Scripts\python.exe -m alembic upgrade 0014
+..\.venv\Scripts\python.exe -m alembic upgrade 0015
 ..\.venv\Scripts\python.exe -m alembic check
 ```
-Until then, authenticated requests from this code fail against the `0013` database (the `users.sessions_revoked_at`
-column is missing), and `/health/ready` reports `unavailable`.
+Code newer than the schema is never served: `/health/ready` reports `unavailable` until the upgrade.

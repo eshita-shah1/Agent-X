@@ -46,6 +46,7 @@ from app.journal import insights, sync as journal_sync
 from app.journal.reflection import DRAFT_AUDIT_EVENT, reflection_questions, reflection_task
 from app.journal.service import EntryNotFound, JournalError, JournalService, SearchFilters
 from app.llm.narrator import NarrativeRequest, NarrativeResult, Narrator
+from app.preferences import narratives_allowed
 
 router = APIRouter(prefix="/journal", tags=["journal"])
 
@@ -137,7 +138,7 @@ def analytics_narrative(body: AnalyticsNarrativeRequest, response: Response, use
     evidence = {"period": {"from": first.isoformat(), "to": last.isoformat()}, "source": "journal analytics"}
     svc = ExplanationService(db, settings, clock, narrator)
     p = svc.preview_of(ExplanationSubject.JOURNAL_INSIGHTS, f"{first}:{last}", Facts(facts, evidence))
-    row, created = svc.store(user.id, p, True, [t for t in texts if t])
+    row, created = svc.store(user.id, p, narratives_allowed(db, user.id), [t for t in texts if t])
     db.commit()
     if not created:
         response.status_code = status.HTTP_200_OK
@@ -254,7 +255,10 @@ def assist_reflection(entry_id: int, narrative: bool = True, user: User = Depend
     linked = svc.linked(entry)
     questions = reflection_questions(entry, trade, linked)
     draft = None
-    if narrative and narrator.enabled:
+    if narrative and not narratives_allowed(db, user.id):
+        draft = Narrative(status=NarrativeStatus.DISABLED, text=None, caveats=[], provider=None, model=None,
+                          error="DISABLED_IN_USER_SETTINGS", latency_ms=None)
+    elif narrative and narrator.enabled:
         explanations = ExplanationService(db, settings, clock, narrator)
         if explanations.llm_calls_last_hour(user.id) >= settings.llm_max_requests_per_user_per_hour:
             result = NarrativeResult(NarrativeStatus.RATE_LIMITED, error="LLM_HOURLY_BUDGET_USED")

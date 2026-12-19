@@ -573,3 +573,30 @@ def test_an_owed_exit_on_an_instrument_dropped_by_a_new_version_still_expires(wo
     state = w.db.scalar(select(AgentInstrumentState).where(AgentInstrumentState.instrument_id == w.instrument.id))
     assert state.owed_exit_since is None and events(w, "agent.owed_exit_expired_session_end")
     assert [o.side for o in orders(w) if o.source is OrderSource.AGENT] == [OrderSide.BUY]
+
+
+# ---- resizing is the user's choice, not a condition for running the agent ----------------------------------------
+
+
+def _entry_with(db, engine, settings, **risk):
+    w = started(World(db, engine, settings, risk=risk))
+    assert w.agent().status is AgentStatus.RUNNING and w.agent().mode is AgentMode.EXECUTION
+    breakout(w)
+    w.at("09:35")
+    w.cycle()
+    [order] = orders(w)
+    return order, w.db.scalar(select(RiskDecision).where(RiskDecision.order_id == order.id))
+
+
+def test_without_resizing_the_agent_proposes_the_size_the_risk_engine_approves(db, engine, test_settings):
+    order, decision = _entry_with(db, engine, test_settings, resize_allowed=False)
+    assert order.status is OrderStatus.PENDING and decision.outcome.value == "APPROVED"
+    assert order.requested_quantity == order.quantity == decision.approved_quantity
+    caps = [c["cap"] for c in decision.checks if c["cap"] is not None]
+    assert order.quantity == min(caps) > 0  # exactly the tightest hard limit: no larger, no smaller
+
+
+def test_without_resizing_an_entry_with_no_compliant_size_is_rejected_by_risk(db, engine, test_settings):
+    order, decision = _entry_with(db, engine, test_settings, resize_allowed=False, max_position_allocation_pct="0.01")
+    assert order.status is OrderStatus.REJECTED and decision.outcome.value == "REJECTED"
+    assert "SIZE_EXCEEDS_LIMITS" in order.reject_reason

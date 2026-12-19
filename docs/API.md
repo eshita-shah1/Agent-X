@@ -314,6 +314,25 @@ Every response carries `X-Request-ID` (a safe client-supplied value is kept) and
 `500 {"detail": "Internal server error", "request_id": ...}`, and the request id finds the logged traceback. `/docs`,
 `/redoc` and `/openapi.json` are disabled in staging and production.
 
+## Reports and settings (UI integration)
+
+Read-only views of the caller's own data, computed from orders, fills, the cash ledger and archived bars. A value that
+cannot be computed is `null`, never estimated.
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/portfolio/summary` | Cash, holdings at the latest eligible price, realized/unrealized P&L, charges |
+| GET | `/portfolio/equity-curve` | Equity per session, rebuilt from the ledger and archived closes |
+| GET | `/portfolio/trades?status=&instrument_id=` | Round trips (entry to exit), paged; `/portfolio/trades/{id}` adds the fills |
+| GET | `/portfolio/performance` | Win rate, profit factor and similar figures of closed trades |
+| GET | `/risk/overview` | Limits, current use of each, drawdown, alerts |
+| GET | `/market/quotes` | Last archived close, session range and change of every enabled instrument, and whether the market is open |
+| POST | `/orders/preview` | What submitting this order now would do. Runs the real submission path and rolls it back |
+| GET, PUT | `/settings` | The caller's saved preferences (migration `0015`). `PUT` replaces all of them |
+| GET | `/backtests/{id}/instruments/{instrument_id}/metrics` | Full metrics of the strategy and of Buy-and-Hold |
+
+With `ai_narratives` off, no request of that user is sent to an LLM provider.
+
 ## Errors
 Errors use FastAPI's default `{"detail": ...}` shape; some errors carry a structured detail `{"code": ..., "message":
 ...}`: market data (`INSTRUMENT_DISABLED`, `INGESTION_ALREADY_RUNNING`, `NO_INGESTABLE_INSTRUMENTS`,

@@ -240,11 +240,8 @@ def _preflight(db: Session, settings: Settings, ctx: TradingContext, agent: Agen
     if chosen is AgentMode.EXECUTION:
         if not readiness.enabled:
             problems += [f"execution is unavailable: {r}" for r in readiness.blocking_reasons]
-        limits = ctx.risk.limits(agent.user_id)
-        if limits is None:
+        if ctx.risk.limits(agent.user_id) is None:
             problems.append("RISK_SETTINGS_NOT_CONFIGURED: entries need saved risk settings")
-        elif not limits.resize_allowed:
-            problems.append("resize_allowed must be true: the agent proposes an upper-bound quantity that risk resizes (D4)")
     state = ctx.risk.get_state(agent.user_id, create=False)
     if state is not None and state.kill_switch_engaged:
         problems.append(f"KILL_SWITCH_ENGAGED: {state.kill_switch_reason} (release it with POST /api/v1/risk/kill-switch)")

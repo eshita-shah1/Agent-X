@@ -8,14 +8,19 @@ import {
   ChevronRight,
   FilePenLine,
   FlaskConical,
+  History,
   LayoutGrid,
   Lightbulb,
   Settings,
   ShieldCheck,
   X,
 } from 'lucide-react';
+import { DEMO } from '@/demo/mode';
 import { cn } from '@/lib/utils';
 import { useAppStore } from '@/store/useAppStore';
+import { useAgentStatusQuery } from '@/hooks/useAgentQueries';
+import { useMe, usePreferences, useSession } from '@/hooks/useSession';
+import { logout } from '@/services/auth';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -26,6 +31,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 
 const NAV_ITEMS = [
+  ...(DEMO ? [{ label: 'Simulation', to: '/simulation', icon: History }] : []),
   { label: 'Dashboard', to: '/dashboard', icon: LayoutGrid },
   { label: 'Trading', to: '/trading', icon: CandlestickChart },
   { label: 'Portfolio', to: '/portfolio', icon: Briefcase },
@@ -35,7 +41,7 @@ const NAV_ITEMS = [
   { label: 'Risk Management', to: '/risk', icon: ShieldCheck },
   { label: 'Benchmark', to: '/benchmark', icon: BarChart3 },
   { label: 'Settings', to: '/settings', icon: Settings },
-] as const;
+];
 
 export function Sidebar() {
   const navigate = useNavigate();
@@ -43,8 +49,11 @@ export function Sidebar() {
   const toggleSidebar = useAppStore((s) => s.toggleSidebar);
   const mobileNavOpen = useAppStore((s) => s.mobileNavOpen);
   const setMobileNavOpen = useAppStore((s) => s.setMobileNavOpen);
-  const profile = useAppStore((s) => s.settings.profile);
-  const agentStatus = useAppStore((s) => s.agentStatus);
+  const { token } = useSession();
+  const agentStatus = useAgentStatusQuery(token).data?.status;
+  const email = useMe().data?.email ?? '';
+  const preferences = usePreferences().data;
+  const name = preferences?.display_name || email;
 
   const sidebarContent = (isMobile = false) => {
     const collapsed = !isMobile && sidebarCollapsed;
@@ -73,7 +82,7 @@ export function Sidebar() {
                 <span className="text-[20px] font-semibold leading-none tracking-tight text-[#18181B]">
                   AgentX
                 </span>
-                {agentStatus === 'running' && (
+                {agentStatus === 'RUNNING' && (
                   <span
                     title="Agent running"
                     className="h-2 w-2 rounded-full bg-emerald-500"
@@ -183,8 +192,8 @@ export function Sidebar() {
                 >
                   {collapsed ? (
                     <div className="flex h-7 w-7 items-center justify-center rounded-full bg-[#F1F5F9] text-[11px] font-semibold text-[#18181B]">
-                      {profile.displayName
-                        .split(' ')
+                      {name
+                        .split(/[\s@.]+/)
                         .map((part) => part[0])
                         .join('')
                         .slice(0, 2)
@@ -194,10 +203,10 @@ export function Sidebar() {
                     <>
                       <div className="min-w-0">
                         <p className="truncate text-[11px] text-[#71717A]">
-                          {profile.workspace}
+                          {preferences?.workspace_name || 'Paper account'}
                         </p>
                         <p className="truncate text-[13px] font-medium text-[#18181B]">
-                          {profile.displayName}
+                          {name}
                         </p>
                       </div>
                       <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#71717A]" />
@@ -206,7 +215,7 @@ export function Sidebar() {
                 </button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" side="top" className="w-52">
-                <DropdownMenuLabel>{profile.email}</DropdownMenuLabel>
+                <DropdownMenuLabel>{email}</DropdownMenuLabel>
                 <DropdownMenuSeparator />
                 <DropdownMenuItem onClick={() => navigate('/portfolio')}>
                   Paper Portfolio
@@ -217,6 +226,8 @@ export function Sidebar() {
                 <DropdownMenuItem onClick={() => navigate('/settings')}>
                   Workspace Settings
                 </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onClick={() => void logout().catch(() => undefined)}>Sign out</DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
           </div>

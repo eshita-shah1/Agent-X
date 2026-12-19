@@ -3,21 +3,26 @@ import { useLocation } from 'react-router-dom';
 import { SlidersHorizontal, X } from 'lucide-react';
 import { Sidebar } from '@/components/layout/Sidebar';
 import { InstrumentsPanel } from '@/components/layout/InstrumentsPanel';
+import { TradingMonitor } from '@/components/layout/TradingMonitor';
 import { ToastViewport } from '@/components/shared/ToastViewport';
 
 interface AppShellProps {
   children: ReactNode;
+  /** Shown above the whole workspace, on every page. */
+  banner?: ReactNode;
 }
 
 const ROUTES_WITH_INSTRUMENTS_PANEL = new Set(['/dashboard', '/backtesting']);
 
-export function AppShell({ children }: AppShellProps) {
+export function AppShell({ children, banner }: AppShellProps) {
   const location = useLocation();
   const showInstrumentsPanel = ROUTES_WITH_INSTRUMENTS_PANEL.has(location.pathname);
   const [mobileInstrumentsOpen, setMobileInstrumentsOpen] = useState(false);
 
   return (
-    <div className="flex h-screen w-full overflow-hidden bg-[#F9FAFB]">
+    <div className="flex h-screen w-full flex-col overflow-hidden bg-[#F9FAFB]">
+      {banner}
+      <div className="flex min-h-0 w-full flex-1">
       {/* Left Navigation Sidebar */}
       <Sidebar />
 
@@ -69,7 +74,9 @@ export function AppShell({ children }: AppShellProps) {
         </div>
       )}
 
+      <TradingMonitor />
       <ToastViewport />
+      </div>
     </div>
   );
 }

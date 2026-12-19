@@ -1,0 +1,86 @@
+Agent-X development database migration 0011 -> 0012 (2026-11-12 03:45 IST, Windows integration machine)
+Target confirmed: DB_NAME=agentx (differs from DB_TEST_NAME=agentx_test); EXECUTION_MODE=disabled before and after.
+Code: main @ 60206bd (tag phase-5-agent-orchestration). agentx_test and staging were not migrated or altered by hand.
+
+== Backup (pg_dump -Fc, full database; git-ignored, not committed)
+file: data/backups/agentx_pre_0012_20261112T034548.dump (2,047,688 bytes)
+sha256: bc2e53618dfc420d832d85e0a1c5ba4eed28454a79d1b02eeb5117a18f340d68 (re-read and recomputed: identical)
+pg_restore --list: 33 TABLE DATA entries; includes alembic_version, users, virtual_accounts, orders, fills,
+positions, cash_ledger, risk_settings, risk_state, candles, audit_events
+
+== Alembic
+upgrade: Running upgrade 0011 -> 0012 (agent orchestration)
+current: 0012 (head)
+alembic check: No new upgrade operations detected.
+
+== Before
+db                            | agentx
+rev                           | 0011
+users                         | 5
+orders                        | 6
+fills                         | 0
+positions                     | 0
+ledger                        | 0
+risk_decisions                | 6
+risk_settings                 | 1
+risk_state                    | 1
+candles                       | 28587
+instruments                   | 12
+corporate_actions             | 410
+backtest_runs                 | 3
+audit_events                  | 17
+protective_exit_requirements  | 0
+orders_md5                    | 4caad7dc6330c40fbd262388da7de771
+candles_md5                   | 73c8760f913ed2097c231ca83ec91264
+risk_settings_md5             | bc11051576f7907229b6977e034aaaf2
+agent_tables                  | 0
+
+== After
+db                            | agentx
+rev                           | 0012
+users                         | 5
+orders                        | 6
+fills                         | 0
+positions                     | 0
+ledger                        | 0
+risk_decisions                | 6
+risk_settings                 | 1
+risk_state                    | 1
+candles                       | 28587
+instruments                   | 12
+corporate_actions             | 410
+backtest_runs                 | 3
+audit_events                  | 17
+protective_exit_requirements  | 0
+orders_md5                    | 4caad7dc6330c40fbd262388da7de771
+candles_md5                   | 73c8760f913ed2097c231ca83ec91264
+risk_settings_md5             | bc11051576f7907229b6977e034aaaf2
+agent_tables                  | 6
+
+Changed: rev 0011 -> 0012; agent tables 0 -> 6. All other counts and the orders, candles and risk_settings checksums are
+identical: no existing row was modified.
+
+== New schema
+tables: agent_config_versions, agent_cycles, agent_decisions, agent_events, agent_instances, agent_instrument_states (0 rows)
+triggers (11): *_append_only (3), *_owner (5), agent_instances_guard, agent_cycles_guard, agent_instrument_states_guard
+unique indexes (7): uq_agent_instances_user_id, uq_agent_config_versions_agent_version, uq_agent_cycles_one_running,
+uq_agent_decisions_one_evaluation_per_bar, uq_agent_decisions_one_selection_per_session, uq_agent_decisions_client_order_id,
+uq_agent_instrument_states_agent_instrument
+
+Rollback: restore the dump above (pg_restore --clean -d agentx). Downgrade 0012 is refused once agent rows exist.
+
+== Post-migration verification (2026-11-12 03:52 IST)
+Relevant tests: tests/agent, test_agent_cycle, test_agent_api, test_platform (migration round trip + no drift),
+test_isolation, test_schema, test_trading_api: 164 passed (test database only).
+Dev API (uvicorn --factory app.main:build_app, 127.0.0.1:8010, stopped afterwards): /health/ready = ready;
+/api/v1/agent/status without a token = 401.
+Verification account: agent-signals-check@example.com (registered through the API; credentials in the git-ignored
+data/agent_signals_check_account.json). Existing users untouched.
+Agent configured: version 1, REGIME_PRIORITY over ORB, SUPERTREND, EMA_CROSSOVER, VWAP, RSI_BOLLINGER (priorities 1-5),
+instruments 1-10, warmup_sessions 2, effective 2026-11-12.
+Start: RUNNING, mode SIGNALS_ONLY, entries_allowed false; blockers SIGNALS_ONLY, EXECUTION_DISABLED, COSTS_NOT_CONFIGURED.
+PUT /risk/settings while RUNNING: 409 AGENT_RUNNING.
+Manual one-shot cycle: scripts\windows\agent_cycle.ps1 -IgnoreMarketHours -> exit 0 (data\agent.log SUCCEEDED).
+Cycle 1 SUCCEEDED; 0 orders; 0 decisions (no bars of 2026-11-12 yet); WORKER_NOT_SEEN cleared; all 10 instruments OK;
+replay anchor 2026-11-09 (the archive has no 2026-11-10 session, so the last two sessions with data are 11-09 and 11-11).
+Execution remained disabled. AgentX-Agent-Cycle was NOT registered.

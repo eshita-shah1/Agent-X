@@ -1,93 +1,101 @@
-import { useEffect, useRef, useState } from 'react';
-import { ArrowDown, Calendar, ChevronDown, FolderClock, Play, SlidersHorizontal } from 'lucide-react';
+import { useState } from 'react';
+import { FolderClock, Play } from 'lucide-react';
 import { PageHeader } from '@/components/layout/PageHeader';
 import { PageFooter } from '@/components/layout/PageFooter';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { BacktestCharts } from '@/components/backtest/BacktestCharts';
+import { BacktestTradesTable } from '@/components/backtest/BacktestTradesTable';
+import { RunSettingsFields } from '@/components/backtest/RunSettingsFields';
+import { defaultSettings, settingsOf, toRequest, type RunSettings } from '@/components/backtest/runSettings';
+import { selectClass } from '@/components/journal/EntryForm';
 import { KpiCard } from '@/components/shared/KpiCard';
-import { ChartToggleTabs } from '@/components/shared/ChartToggleTabs';
 import { QueryStateWrapper } from '@/components/shared/QueryStateWrapper';
-import { LineChartCard } from '@/components/charts/LineChartCard';
-import { AreaDrawdownChart } from '@/components/charts/AreaDrawdownChart';
-import { PnlBarChart } from '@/components/charts/PnlBarChart';
-import { INITIAL_BACKTEST_CONFIG, SAVED_BACKTEST_RUNS } from '@/data/mockBacktest';
-import { cn, formatCompactLakhs, formatINR } from '@/lib/utils';
-import { useAppStore } from '@/store/useAppStore';
-import { useBacktestQuery, useRunBacktestMutation } from '@/hooks/useTradingQueries';
-import type { BacktestChartTab, BacktestConfig, BacktestResult } from '@/types/trading';
+import { isActive } from '@/services/backtests';
+import { errorText } from '@/lib/api';
+import { cn } from '@/lib/utils';
+import { dateTime, label, tone, useFormat } from '@/hooks/useFormat';
+import { useBacktestMetrics, useBacktestRuns, useStartBacktest, useStrategyCatalogue } from '@/hooks/useBacktests';
+import { useQuotes, useSelectedQuote, useSymbols } from '@/hooks/useTrading';
+import type { BacktestRun, ParamValue, Quote, StrategyCatalogue } from '@/types/api';
 
-const STRATEGIES = ['Breakout v2', 'Momentum', 'Mean reversion', 'EMA Crossover'];
-const DATE_RANGES = ['01 Mar – 30 Nov 2026', 'Last 6 Months', 'Last 1 Year', 'YTD 2026'];
-const TIMEFRAME_OPTIONS = ['5m candles', '15m candles', '1H candles', '1D candles'];
+type Params = Record<string, ParamValue>;
+
+const STATUS_VARIANT = {
+  QUEUED: 'warning',
+  RUNNING: 'warning',
+  SUCCEEDED: 'positive',
+  FAILED: 'negative',
+  INTERRUPTED: 'negative',
+} as const;
+
+const strategyNames = (run: BacktestRun) => run.request.submitted.candidates.map((c) => c.strategy_id).join(', ');
 
 export function BacktestingPage() {
-  const selectedSymbol = useAppStore((s) => s.selectedInstrumentSymbol);
-  const setSelectedInstrument = useAppStore((s) => s.setSelectedInstrument);
-  const pushToast = useAppStore((s) => s.pushToast);
-  const numberFormat = useAppStore((s) => s.settings.regional.numberFormat);
+  const catalogue = useStrategyCatalogue();
+  const board = useQuotes();
+  const failure = catalogue.error ?? board.error;
 
-  const [config, setConfig] = useState<BacktestConfig>({
-    ...INITIAL_BACKTEST_CONFIG,
-    instrumentSymbol: selectedSymbol,
-  });
-  const [activeTab, setActiveTab] = useState<BacktestChartTab>('equity');
-  const [savedRuns, setSavedRuns] = useState<BacktestResult[]>(SAVED_BACKTEST_RUNS);
-  const [savedRunsOpen, setSavedRunsOpen] = useState(false);
-  const [paramsOpen, setParamsOpen] = useState(false);
+  return (
+    <div className="space-y-4">
+      <QueryStateWrapper
+        isLoading={catalogue.isLoading || board.isLoading}
+        isError={!catalogue.data || !board.data}
+        errorMessage={failure ? errorText(failure) : undefined}
+        onRetry={() => void Promise.all([catalogue.refetch(), board.refetch()])}
+        isEmpty={board.data?.quotes.length === 0}
+        emptyTitle="No instruments available"
+        emptyDescription="No instrument is enabled in the backend registry."
+      >
+        {catalogue.data && board.data && <BacktestLab catalogue={catalogue.data} quotes={board.data.quotes} />}
+      </QueryStateWrapper>
+    </div>
+  );
+}
 
-  const tradingPnlRef = useRef<HTMLDivElement | null>(null);
+function BacktestLab({ catalogue, quotes }: { catalogue: StrategyCatalogue; quotes: Quote[] }) {
+  const format = useFormat();
+  const symbolOf = useSymbols();
+  const { quote, select } = useSelectedQuote(); // also set by the instruments panel
+  const runs = useBacktestRuns();
+  const start = useStartBacktest();
 
-  // Sync instrument changes from Right Instruments Panel
-  useEffect(() => {
-    setConfig((prev) =>
-      prev.instrumentSymbol === selectedSymbol
-        ? prev
-        : { ...prev, instrumentSymbol: selectedSymbol }
+  const [strategyId, setStrategyId] = useState(catalogue.strategies[0].strategy_id);
+  const strategy = catalogue.strategies.find((s) => s.strategy_id === strategyId)!;
+  const [params, setParams] = useState<Params>(strategy.defaults);
+  const [settings, setSettings] = useState<RunSettings>(() => defaultSettings(quotes[0] ?? null, catalogue));
+  const [shownId, setShownId] = useState<string | null>(null);
+  const [savedOpen, setSavedOpen] = useState(false);
+
+  const list = runs.data?.items ?? [];
+  const shown = list.find((r) => r.id === shownId) ?? list[0] ?? null; // newest first
+  const active = list.find(isActive);
+
+  const chooseStrategy = (id: string, overrides: Params = {}) => {
+    const next = catalogue.strategies.find((s) => s.strategy_id === id);
+    if (!next) return;
+    setStrategyId(id);
+    setParams({ ...next.defaults, ...overrides });
+  };
+  const load = (run: BacktestRun) => {
+    setShownId(run.id);
+    setSavedOpen(false);
+    select(run.instrument_ids[0]);
+    setSettings(settingsOf(run));
+    const candidate = run.request.submitted.candidates[0];
+    chooseStrategy(candidate.strategy_id, candidate.params);
+  };
+  const submit = (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!quote) return;
+    start.mutate(
+      toRequest(settings, quote.instrument_id, { config_id: strategyId, strategy_id: strategyId, params }),
+      { onSuccess: (run) => setShownId(run.id) }
     );
-  }, [selectedSymbol]);
-
-  const { data: queryResult, isLoading, isError, refetch } = useBacktestQuery(config);
-  const runMutation = useRunBacktestMutation();
-  const [overrideResult, setOverrideResult] = useState<BacktestResult | null>(null);
-
-  // Clear mutation override whenever config changes
-  useEffect(() => {
-    setOverrideResult(null);
-  }, [config]);
-
-  const result = overrideResult ?? queryResult;
-
-  const handleRunBacktest = async () => {
-    const newRun = await runMutation.mutateAsync(config);
-    setOverrideResult(newRun);
-    setSavedRuns((prev) => [newRun, ...prev.slice(0, 7)]);
-    pushToast({
-      title: `Backtest complete: ${config.strategy} on ${config.instrumentSymbol}`,
-      description: `Net return ${newRun.netReturnPct >= 0 ? '+' : ''}${newRun.netReturnPct.toFixed(2)}% · Sharpe ${newRun.sharpeRatio.toFixed(2)}`,
-      variant: 'success',
-    });
   };
 
   return (
@@ -96,418 +104,216 @@ export function BacktestingPage() {
         title="Backtesting Lab"
         subtitle="Validate your edge before putting it to work."
         actions={
-          <>
-            <Button variant="outline" onClick={() => setSavedRunsOpen(true)}>
-              <FolderClock className="h-3.5 w-3.5 text-[#71717A]" />
-              Saved runs
-            </Button>
-            <Button
-              variant="default"
-              disabled={runMutation.isPending}
-              onClick={handleRunBacktest}
-            >
-              <Play className="h-3.5 w-3.5" />
-              {runMutation.isPending ? 'Running...' : 'Run backtest'}
-            </Button>
-          </>
+          <Button variant="outline" onClick={() => setSavedOpen(true)}>
+            <FolderClock className="h-3.5 w-3.5 text-[#71717A]" />
+            Saved runs{runs.data ? ` (${runs.data.count})` : ''}
+          </Button>
         }
       />
 
-      {/* Strategy Configuration Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <button
-                type="button"
-                className="inline-flex items-center gap-1.5 text-[15px] font-semibold text-[#18181B] hover:text-[#52647A]"
-              >
-                {config.strategy}
-                <ChevronDown className="h-3.5 w-3.5 text-[#71717A]" />
-              </button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="start">
-              {STRATEGIES.map((s) => (
-                <DropdownMenuItem
-                  key={s}
-                  onClick={() => setConfig((prev) => ({ ...prev, strategy: s }))}
-                >
-                  {s}
-                </DropdownMenuItem>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
-          <p className="mt-0.5 text-[11.5px] text-[#71717A]">
-            {config.instrumentSymbol} · NSE · {config.timeframe}
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2.5">
-          <span className="text-[12px] text-[#71717A]">
-            Initial capital{' '}
-            <strong className="font-semibold text-[#18181B] tabular-nums">
-              {formatINR(config.initialCapital, { numberFormat })}
-            </strong>
-          </span>
-
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button variant="outline" size="sm" className="h-9 gap-2">
-                <Calendar className="h-3.5 w-3.5 text-[#71717A]" />
-                {config.dateRange}
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              {DATE_RANGES.map((range) => (
-                <DropdownMenuItem
-                  key={range}
-                  onClick={() => setConfig((prev) => ({ ...prev, dateRange: range }))}
-                >
-                  {range}
-                </DropdownMenuItem>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
-
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => setParamsOpen(true)}
-            className="h-9 gap-1.5"
-          >
-            <SlidersHorizontal className="h-3.5 w-3.5 text-[#71717A]" />
-            Parameters
-          </Button>
-        </div>
-      </div>
-
-      {/* Four KPI Summary Cards */}
-      <QueryStateWrapper isLoading={isLoading} isError={isError} onRetry={() => refetch()}>
-        {result && (
-          <>
-            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 xl:grid-cols-4">
-              <KpiCard
-                label="Net return"
-                value={`${result.netReturnPct >= 0 ? '+' : '−'}${Math.abs(result.netReturnPct).toFixed(2)}%`}
-                subtext={`${formatINR(result.netProfit, { numberFormat })} net profit`}
-                tone={result.netReturnPct >= 0 ? 'positive' : 'negative'}
-              />
-              <KpiCard
-                label="Max drawdown"
-                value={`${result.maxDrawdownPct.toFixed(2)}%`}
-                subtext="Peak-to-trough decline"
-                tone="negative"
-              />
-              <KpiCard
-                label="Sharpe ratio"
-                value={result.sharpeRatio.toFixed(2)}
-                subtext="Annualised · Risk-free 6%"
-              />
-              <KpiCard
-                label="Win rate"
-                value={`${result.winRatePct.toFixed(1)}%`}
-                subtext={`${result.wins} wins / ${result.totalTrades} trades`}
-              />
+      <Card className="p-5">
+        <form onSubmit={submit}>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="space-y-1.5">
+              <Label htmlFor="bt-strategy">Strategy</Label>
+              <select id="bt-strategy" className={selectClass} value={strategyId}
+                      onChange={(e) => chooseStrategy(e.target.value)}>
+                {catalogue.strategies.map((s) => (
+                  <option key={s.strategy_id} value={s.strategy_id}>
+                    {s.strategy_id}
+                  </option>
+                ))}
+              </select>
             </div>
-
-            {/* Chart Selection Controls Row */}
-            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-              <ChartToggleTabs value={activeTab} onChange={setActiveTab} />
-
-              <div className="flex items-center gap-4">
-                <span className="hidden text-[11.5px] text-[#71717A] sm:inline">
-                  3 charts · Scroll to explore
-                </span>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() =>
-                    tradingPnlRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-                  }
-                  className="h-8 gap-1.5 text-[12px]"
-                >
-                  Trading P&amp;L
-                  <ArrowDown className="h-3.5 w-3.5 text-[#71717A]" />
-                </Button>
-              </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="bt-instrument">Instrument</Label>
+              <select id="bt-instrument" className={selectClass} value={quote?.instrument_id ?? ''}
+                      onChange={(e) => select(Number(e.target.value))}>
+                {quotes.map((q) => (
+                  <option key={q.instrument_id} value={q.instrument_id}>
+                    {q.symbol}
+                  </option>
+                ))}
+              </select>
             </div>
+            <RunSettingsFields idPrefix="bt" value={settings} onChange={setSettings} engine={catalogue.engine} />
+          </div>
 
-            {/* 3 Vertically Stacked Graph Sections (ALL 3 ALWAYS PRESENT & SCROLLABLE) */}
-            <div className="space-y-4">
-              {/* Graph 1: Controlled by the 3 chart-selection tabs */}
-              {activeTab === 'equity' && (
-                <LineChartCard
-                  title="Equity Curve"
-                  subtitle={`Portfolio equity after costs · INR`}
-                  data={result.series}
-                  xKey="date"
-                  series={[
-                    {
-                      dataKey: 'equity',
-                      name: 'Strategy equity',
-                      color: '#52647A',
-                      strokeWidth: 1.9,
-                    },
-                  ]}
-                  yFormatter={formatCompactLakhs}
-                  tooltipFormatter={(v) => formatINR(v, { numberFormat })}
-                  height={235}
-                />
-              )}
-
-              {activeTab === 'comparison' && (
-                <LineChartCard
-                  title="Strategy vs Buy-and-Hold"
-                  subtitle="Cumulative returns · Same start date and capital"
-                  data={result.series}
-                  xKey="date"
-                  series={[
-                    {
-                      dataKey: 'strategyReturnPct',
-                      name: config.strategy,
-                      color: '#52647A',
-                      strokeWidth: 1.9,
-                    },
-                    {
-                      dataKey: 'buyHoldReturnPct',
-                      name: 'Buy-and-hold',
-                      color: '#9CA3AF',
-                      strokeWidth: 1.5,
-                    },
-                  ]}
-                  yFormatter={(v) => `${v}%`}
-                  tooltipFormatter={(v) => `${v >= 0 ? '+' : ''}${v.toFixed(2)}%`}
-                  height={235}
-                />
-              )}
-
-              {activeTab === 'sharpe' && (
-                <LineChartCard
-                  title="Rolling Sharpe Ratio"
-                  subtitle="60-day rolling window · Annualised"
-                  data={result.series}
-                  xKey="date"
-                  series={[
-                    {
-                      dataKey: 'rollingSharpe',
-                      name: 'Rolling Sharpe',
-                      color: '#52647A',
-                      strokeWidth: 1.85,
-                    },
-                  ]}
-                  yDomain={[0, 3]}
-                  yFormatter={(v) => v.toFixed(2)}
-                  tooltipFormatter={(v) => v.toFixed(2)}
-                  height={235}
-                />
-              )}
-
-              {/* Graph 2: Drawdown (Always rendered) */}
-              <AreaDrawdownChart
-                title="Drawdown"
-                subtitle="Decline from previous equity peak · %"
-                headerRight={
-                  <span className="text-[12px] font-medium text-[#DC2626] tabular-nums">
-                    Maximum {result.maxDrawdownPct.toFixed(2)}%
-                  </span>
-                }
-                data={result.series}
-                xKey="date"
-                series={[
-                  {
-                    dataKey: 'drawdownPct',
-                    name: 'Drawdown',
-                    color: '#DC2626',
-                    fillOpacity: 0.14,
-                  },
-                ]}
-                height={195}
-              />
-
-              {/* Graph 3: Trading P&L (Always rendered & never clipped) */}
-              <div ref={tradingPnlRef}>
-                <PnlBarChart
-                  title="Trading P&L"
-                  subtitle="Monthly realised profit and loss · INR"
-                  headerRight={
-                    <span
-                      className={cn(
-                        'text-[12px] font-semibold tabular-nums',
-                        result.netProfit >= 0 ? 'text-[#16A34A]' : 'text-[#DC2626]'
-                      )}
-                    >
-                      Net {formatINR(result.netProfit, { showSign: true, numberFormat })}
-                    </span>
-                  }
-                  data={result.monthlyPnl}
-                  xKey="period"
-                  valueKey="pnl"
-                  height={210}
-                />
-              </div>
+          <fieldset className="mt-4 border-t border-[#F4F4F5] pt-3">
+            <legend className="sr-only">Strategy parameters</legend>
+            <p className="mb-2 text-[11.5px] text-[#71717A]">
+              {strategy.description} Entry, stop and target follow these parameters, on {catalogue.engine.timeframe} bars.
+            </p>
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+              {Object.entries(strategy.defaults).map(([key, initial]) => {
+                const numeric = typeof initial === 'number';
+                return (
+                  <div key={key} className="space-y-1.5">
+                    <Label htmlFor={`bt-${key}`}>{label(key)}</Label>
+                    <Input
+                      id={`bt-${key}`}
+                      type={numeric ? 'number' : /^\d\d:\d\d$/.test(String(initial)) ? 'time' : 'text'}
+                      step={numeric ? 'any' : undefined}
+                      required
+                      value={String(params[key] ?? '')}
+                      onChange={(e) => {
+                        const typed = e.target.value;
+                        setParams({ ...params, [key]: numeric && typed ? Number(typed) : typed });
+                      }}
+                    />
+                  </div>
+                );
+              })}
             </div>
-          </>
-        )}
+          </fieldset>
+
+          <div className="mt-4 flex flex-wrap items-center justify-end gap-3">
+            {start.isError && (
+              <p role="alert" className="text-[12px] text-[#DC2626]">
+                {errorText(start.error)}
+              </p>
+            )}
+            <Button type="submit" disabled={start.isPending || Boolean(active) || !quote}>
+              <Play className="h-3.5 w-3.5" />
+              {start.isPending || active ? 'Running…' : 'Run backtest'}
+            </Button>
+          </div>
+        </form>
+      </Card>
+
+      <QueryStateWrapper
+        isLoading={runs.isLoading}
+        isError={runs.isError && !runs.data}
+        errorMessage={errorText(runs.error)}
+        onRetry={() => runs.refetch()}
+        isEmpty={list.length === 0}
+        emptyTitle="No backtests yet"
+        emptyDescription="Choose a strategy and a period, then run your first backtest."
+      >
+        {shown && <RunResult key={shown.id} run={shown} />}
       </QueryStateWrapper>
 
       <PageFooter leftText="Simulation only · Past performance does not guarantee future results." />
 
-      {/* Saved Runs Modal */}
-      <Dialog open={savedRunsOpen} onOpenChange={setSavedRunsOpen}>
+      <Dialog open={savedOpen} onOpenChange={setSavedOpen}>
         <DialogContent className="max-w-lg">
           <DialogHeader>
             <DialogTitle>Saved Backtest Runs</DialogTitle>
-            <DialogDescription>
-              Load any previously simulated run to compare parameters and curves.
-            </DialogDescription>
+            <DialogDescription>Stored by the backend. Opening a run also loads its settings.</DialogDescription>
           </DialogHeader>
-          <div className="max-h-72 space-y-2 overflow-y-auto pr-1">
-            {savedRuns.map((run) => (
+          <div className="max-h-96 space-y-2 overflow-y-auto pr-1">
+            {list.length === 0 && <p className="text-[12.5px] text-[#71717A]">No backtests yet.</p>}
+            {list.map((run) => (
               <button
                 key={run.id}
                 type="button"
-                onClick={() => {
-                  setSelectedInstrument(run.config.instrumentSymbol);
-                  setConfig(run.config);
-                  setSavedRunsOpen(false);
-                }}
-                className="flex w-full items-center justify-between rounded-lg border border-[#E4E4E7] p-3 text-left transition-colors hover:bg-[#F9FAFB]"
+                onClick={() => load(run)}
+                className="flex w-full items-center justify-between gap-3 rounded-lg border border-[#E4E4E7] p-3 text-left transition-colors hover:bg-[#F9FAFB]"
               >
                 <div>
-                  <p className="text-[13px] font-semibold text-[#18181B]">{run.name}</p>
+                  <p className="text-[13px] font-semibold text-[#18181B]">
+                    {strategyNames(run)} · {run.instrument_ids.map(symbolOf).join(', ')}
+                  </p>
                   <p className="mt-0.5 text-[11px] text-[#71717A]">
-                    {run.config.dateRange} · {run.config.timeframe} · {run.createdAt}
+                    {run.requested_start} to {run.requested_end} · {format.money(run.capital)} · run{' '}
+                    {dateTime(run.created_at)}
                   </p>
                 </div>
-                <div className="text-right tabular-nums">
-                  <p
-                    className={cn(
-                      'text-[13px] font-semibold',
-                      run.netReturnPct >= 0 ? 'text-[#16A34A]' : 'text-[#DC2626]'
-                    )}
-                  >
-                    +{run.netReturnPct.toFixed(2)}%
-                  </p>
-                  <p className="text-[11px] text-[#71717A]">Sharpe {run.sharpeRatio.toFixed(2)}</p>
-                </div>
+                <Badge variant={STATUS_VARIANT[run.status]}>{label(run.status)}</Badge>
               </button>
             ))}
           </div>
         </DialogContent>
       </Dialog>
-
-      {/* Parameters Modal */}
-      <Dialog open={paramsOpen} onOpenChange={setParamsOpen}>
-        <DialogContent className="max-w-md">
-          <DialogHeader>
-            <DialogTitle>Backtest Parameters</DialogTitle>
-            <DialogDescription>
-              Configure capital, candle interval, stop loss, target, and slippage assumptions.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="grid grid-cols-2 gap-3.5 py-2">
-            <div className="space-y-1.5">
-              <Label>Initial Capital (₹)</Label>
-              <Input
-                type="number"
-                value={config.initialCapital}
-                onChange={(e) =>
-                  setConfig((prev) => ({
-                    ...prev,
-                    initialCapital: Math.max(100000, Number(e.target.value) || 1000000),
-                  }))
-                }
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label>Candle Interval</Label>
-              <Select
-                value={config.timeframe}
-                onValueChange={(val) => setConfig((prev) => ({ ...prev, timeframe: val }))}
-              >
-                <SelectTrigger>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {TIMEFRAME_OPTIONS.map((tf) => (
-                    <SelectItem key={tf} value={tf}>
-                      {tf}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="space-y-1.5">
-              <Label>Lookback Period</Label>
-              <Input
-                type="number"
-                value={config.lookbackPeriod}
-                onChange={(e) =>
-                  setConfig((prev) => ({
-                    ...prev,
-                    lookbackPeriod: Math.max(5, Number(e.target.value) || 20),
-                  }))
-                }
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label>Slippage (%)</Label>
-              <Input
-                type="number"
-                step="0.01"
-                value={config.slippagePct}
-                onChange={(e) =>
-                  setConfig((prev) => ({
-                    ...prev,
-                    slippagePct: Math.max(0, Number(e.target.value) || 0.05),
-                  }))
-                }
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label>Stop Loss (%)</Label>
-              <Input
-                type="number"
-                step="0.05"
-                value={config.stopLossPct}
-                onChange={(e) =>
-                  setConfig((prev) => ({
-                    ...prev,
-                    stopLossPct: Math.max(0.1, Number(e.target.value) || 0.75),
-                  }))
-                }
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label>Target (%)</Label>
-              <Input
-                type="number"
-                step="0.05"
-                value={config.targetPct}
-                onChange={(e) =>
-                  setConfig((prev) => ({
-                    ...prev,
-                    targetPct: Math.max(0.2, Number(e.target.value) || 1.5),
-                  }))
-                }
-              />
-            </div>
-          </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setParamsOpen(false)}>
-              Close
-            </Button>
-            <Button
-              onClick={() => {
-                setParamsOpen(false);
-                handleRunBacktest();
-              }}
-            >
-              Apply &amp; Run Backtest
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
     </div>
+  );
+}
+
+function RunResult({ run }: { run: BacktestRun }) {
+  const format = useFormat();
+  const symbolOf = useSymbols();
+  const [instrumentId, setInstrumentId] = useState(run.instrument_ids[0]);
+  const done = run.status === 'SUCCEEDED';
+  const metrics = useBacktestMetrics(done ? run.id : null, instrumentId);
+  const m = metrics.data;
+
+  return (
+    <section className="space-y-4" aria-label="Backtest result">
+      <div className="flex flex-wrap items-center gap-2.5">
+        <h2 className="text-[15px] font-semibold text-[#18181B]">
+          {strategyNames(run)} · {symbolOf(instrumentId)}
+        </h2>
+        <Badge variant={STATUS_VARIANT[run.status]}>{label(run.status)}</Badge>
+        <span className="text-[11.5px] text-[#71717A]">
+          {run.requested_start} to {run.requested_end} · {format.money(run.capital)} · {label(run.cost_basis)}
+        </span>
+        {run.instrument_ids.length > 1 && (
+          <select aria-label="Instrument result" className={cn(selectClass, 'w-auto')} value={instrumentId}
+                  onChange={(e) => setInstrumentId(Number(e.target.value))}>
+            {run.instrument_ids.map((id) => (
+              <option key={id} value={id}>
+                {symbolOf(id)}
+              </option>
+            ))}
+          </select>
+        )}
+      </div>
+
+      {isActive(run) && (
+        <p role="status" className="text-[12.5px] text-[#71717A]">
+          The backend is running this backtest. The result appears here when it finishes.
+        </p>
+      )}
+      {run.error_message && (
+        <p className="text-[12.5px] text-[#DC2626]">
+          {run.error_message} ({run.error_code})
+        </p>
+      )}
+
+      {done && (
+        <QueryStateWrapper
+          isLoading={metrics.isLoading}
+          isError={metrics.isError}
+          errorMessage={errorText(metrics.error)}
+          onRetry={() => metrics.refetch()}
+        >
+          {m && (
+            <div className="space-y-4">
+              <div className="grid grid-cols-2 gap-3.5 lg:grid-cols-4">
+                <KpiCard compact label="Net return" value={format.signedPercent(m.return_pct)} tone={tone(m.return_pct)}
+                         subtext={`${format.signedMoney(m.trades.net_pnl)} from closed trades`} />
+                <KpiCard compact label="Buy-and-hold" value={format.signedPercent(m.buy_and_hold.return_pct)}
+                         tone={tone(m.buy_and_hold.return_pct)}
+                         subtext={`Excess ${format.signedPercent(m.excess_return_pct)}`} />
+                <KpiCard compact label="Max drawdown" value={format.percent(m.max_drawdown_pct)}
+                         subtext="Largest decline from a peak" />
+                <KpiCard compact label="Profit factor" value={format.ratio(m.trades.profit_factor)}
+                         subtext={m.trades.profit_factor === null ? 'Needs a losing trade' : 'Gross wins / gross losses'} />
+                <KpiCard compact label="Trades" value={format.count(m.trades.total_trades)}
+                         subtext={`${m.trades.winning_trades} won · ${m.trades.losing_trades} lost`} />
+                <KpiCard compact label="Win rate" value={format.percent(m.trades.win_rate_pct)} />
+                <KpiCard compact label="Fees" value={format.money(m.trades.total_fees)}
+                         subtext="Slippage is in the fill prices" />
+                <KpiCard compact label="Sharpe ratio" value={format.ratio(m.statistics.strategy?.sharpe_ratio)}
+                         subtext={
+                           m.statistics.unavailable_reason ??
+                           `Annualised · risk-free rate ${m.method.risk_free_rate_pct}%`
+                         } />
+              </div>
+              <BacktestCharts metrics={m} strategy={strategyNames(run)} />
+              <BacktestTradesTable key={instrumentId} runId={run.id} instrumentId={instrumentId} />
+              <details className="text-[11.5px] leading-relaxed text-[#71717A]">
+                <summary className="cursor-pointer font-medium">How this result was calculated</summary>
+                <ul className="mt-1 list-disc space-y-0.5 pl-5">
+                  {[...run.disclosures, ...m.buy_and_hold.limitations].map((d) => (
+                    <li key={d}>{d}</li>
+                  ))}
+                </ul>
+              </details>
+            </div>
+          )}
+        </QueryStateWrapper>
+      )}
+    </section>
   );
 }

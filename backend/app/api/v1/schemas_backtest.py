@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 MAX_INSTRUMENTS = 20  # operational bound per run
 MAX_CANDIDATES = 10
+MAX_WARMUP_SESSIONS = 20
 
 
 class CandidateIn(BaseModel):
@@ -42,7 +43,7 @@ class BacktestCreate(BaseModel):
     # Default: the virtual account's initial capital (read only). Each instrument receives the full capital.
     capital: Decimal | None = Field(default=None, gt=0, max_digits=18, decimal_places=2)
     cost_model: CostModelIn = Field(default_factory=CostModelIn)
-    warmup_sessions: int = Field(default=2, ge=0, le=20)
+    warmup_sessions: int = Field(default=2, ge=0, le=MAX_WARMUP_SESSIONS)
 
     @field_validator("instrument_ids")
     @classmethod
@@ -94,3 +95,76 @@ class ItemPage(BaseModel):
     count: int
     limit: int
     offset: int
+
+
+class MonthlyPnl(BaseModel):
+    month: str  # YYYY-MM
+    net_pnl: Decimal
+
+
+class TradeStatistics(BaseModel):
+    total_trades: int
+    winning_trades: int
+    losing_trades: int
+    win_rate_pct: Decimal | None
+    gross_pnl: Decimal
+    net_pnl: Decimal
+    total_fees: Decimal
+    profit_factor: Decimal | None  # None without a losing trade
+    average_win: Decimal | None
+    average_loss: Decimal | None
+    monthly_net_pnl: list[MonthlyPnl]
+
+
+class BuyAndHold(BaseModel):
+    final_value: Decimal
+    net_pnl: Decimal
+    return_pct: Decimal
+    max_drawdown_pct: Decimal | None
+    status: str
+    limitations: list[str]
+
+
+class DailyPoint(BaseModel):
+    session_date: date
+    equity: Decimal
+    benchmark_equity: Decimal
+    return_pct: Decimal
+    benchmark_return_pct: Decimal
+    drawdown_pct: Decimal
+    benchmark_drawdown_pct: Decimal
+    rolling_sharpe: float | None
+
+
+class SeriesStatistics(BaseModel):
+    annualised_volatility_pct: float
+    sharpe_ratio: float | None
+    sortino_ratio: float | None
+
+
+class RelativeStatistics(BaseModel):
+    beta: float | None
+    annualised_alpha_pct: float | None
+    correlation: float | None
+    information_ratio: float | None
+
+
+class ReturnStatistics(BaseModel):
+    strategy: SeriesStatistics | None
+    benchmark: SeriesStatistics | None
+    relative: RelativeStatistics | None
+    unavailable_reason: str | None
+
+
+class InstrumentMetricsOut(BaseModel):
+    instrument_id: int
+    starting_capital: Decimal
+    final_equity: Decimal
+    return_pct: Decimal
+    max_drawdown_pct: Decimal
+    trades: TradeStatistics
+    buy_and_hold: BuyAndHold
+    excess_return_pct: Decimal
+    daily: list[DailyPoint]
+    statistics: ReturnStatistics
+    method: dict[str, int]

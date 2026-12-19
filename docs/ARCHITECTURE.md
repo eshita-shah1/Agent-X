@@ -34,9 +34,11 @@ backend/
     explanations/      Phase 6: read-only facts, trade episodes, rule-based text, explanation service
     llm/               Phase 6: optional, provider-neutral narrator (no database, no services)
     monitoring/        Phase 8: read-only health, readiness and agent observability; `python -m app.monitoring.cli health`
+    reporting/         read-only views for the UI: marks, quotes, trades, equity curve, portfolio and risk overview
+    preferences.py     saved user preferences (table user_settings; never a trading limit)
     journal/           Phase 6: journal service, automatic-entry sync, reflections, analytics
     api/v1/            auth, account, market, trading, operator, backtests, agent, explanations, journal routers; deps; schemas
-  alembic/             migrations 0001-0014 (see "Migration chain")
+  alembic/             migrations 0001-0015 (see "Migration chain")
   tests/               unit/, marketdata/, indicators/, strategies/, backtest/ (pure, no DB),
                        integration/ (real PostgreSQL); support.py (fake provider/clock)
 ```
@@ -127,7 +129,7 @@ Summary of what changed in the foundation:
 
 ## Migration chain
 
-One linear chain with a single head (`alembic heads` → `0014`):
+One linear chain with a single head (`alembic heads` → `0015`):
 
 | Revision | Purpose | Phase |
 |---|---|---|
@@ -145,6 +147,7 @@ One linear chain with a single head (`alembic heads` → `0014`):
 | `0012` | Agent orchestration: instances, configuration versions, cycles, decisions, events, instrument state | 5 |
 | `0013` | Journal entries, tags, reflections, stored trade explanations | 6 |
 | `0014` | `users.sessions_revoked_at` (logout) and the login-lockout index on `audit_events` | 8 |
+| `0015` | `user_settings`: display, order-ticket and notification preferences per user | UI integration |
 
 Phases 3 and 4 were developed in parallel, and Phase 4 reached `main` first. The Phase 3 migration was written as `0004`
 and renumbered to `0009` (parent `0008`) at integration. Its schema is unchanged, and `0001`-`0008` are unchanged.
