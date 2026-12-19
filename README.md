@@ -287,7 +287,7 @@ backend/
 frontend/            React web app
 docs/                detailed documentation
 scripts/             scheduling, staging, recovery and CI scripts
-.github/workflows/   CI, macOS demo check and image builds
+.github/workflows/   CI and image builds
 ```
 
 ## Project status

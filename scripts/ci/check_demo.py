@@ -2,7 +2,7 @@
 
     python scripts/ci/check_demo.py            (the demo must be open; standard library only)
 
-Used by .github/workflows/macos-demo.yml. It controls the demo as a presenter would, through http://127.0.0.1:8090, and
+Run by hand. It controls the demo as a presenter would, through http://127.0.0.1:8090, and
 compares every fill, the fees, the final balance and the loaded dataset's fingerprints. Exits non-zero on any difference.
 """
 

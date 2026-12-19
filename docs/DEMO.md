@@ -39,8 +39,7 @@ The script checks the three programs, creates `.venv`, installs the Python and U
 browser. Later runs skip whatever is already done. If macOS says "permission denied", run `chmod +x start-agentx-demo.sh`
 once, or start it with `bash start-agentx-demo.sh`.
 
-The `macOS demo` workflow on GitHub runs this launcher on a real Mac, replays the whole session and checks the result below.
-Until that workflow has passed, treat the macOS launcher as untested.
+The macOS launcher has no automated check; treat it as untested.
 
 ### Windows
 
